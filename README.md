@@ -5,11 +5,12 @@ agent harnesses, so they ship here as installable provider plugins.
 
 | Plugin | Kind | Provider id |
 | --- | --- | --- |
+| [`archon-provider-agy`](archon-provider-agy/) | provider | `agy` (Antigravity CLI) |
 | [`archon-provider-vibe`](archon-provider-vibe/) | provider | `vibe` (Mistral Vibe CLI) |
 
 Each plugin is a top-level folder named after its executable, with its `archon-plugin.json`
 at the folder root. Archon installs one by its subdirectory:
-`archon plugin add <owner>/archon-plugins/archon-provider-vibe@<tag>`.
+`archon plugin add KIntegrated/archon-plugins/archon-provider-vibe@<tag>`.
 
 ## The vendored contract
 
@@ -25,6 +26,11 @@ bun run check:vendor -- --archon ../Archon                         # verify it
 
 The contract's `PROVIDER_PLUGIN_PROTOCOL` must match the Archon host the plugins run on.
 Update the copy together with the host.
+
+## Test helpers
+
+`test-utils` (`@archon-plugins/test-utils`) holds helpers the plugins' tests share, such as
+`trackTempRoots` for removing test temp trees. Plugin code outside tests does not import it.
 
 ## Checks
 

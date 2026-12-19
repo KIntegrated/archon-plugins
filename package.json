@@ -4,7 +4,8 @@
   "type": "module",
   "workspaces": [
     "vendor/*",
-    "archon-provider-*"
+    "archon-provider-*",
+    "test-utils"
   ],
   "scripts": {
     "vendor:contract": "bun scripts/vendor-contract.ts",
