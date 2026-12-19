@@ -96,7 +96,7 @@ Install vibe and sign in with `uv tool install mistral-vibe` and `vibe --setup`.
 ```sh
 bun install              # at the repository root
 bun run test             # unit tests, plus conformance against a scripted vibe-app-server
-bun run build            # dist/archon-provider-vibe
+bun run build            # at the root: dist/archon-provider-vibe-<os>-<arch>, for this machine
 ```
 
 `src/fixtures/fake-app-server.ts` replays frame shapes recorded from vibe 3.2.7.

@@ -1,0 +1,109 @@
+# Checks and builds every plugin on main and on pull requests, and publishes them all when a
+# `v*` tag is pushed. One release carries all plugins' assets, because
+# `archon plugin add owner/repo/<plugin>` without @tag installs from the latest release, which
+# must therefore hold every plugin.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: 1.4.5
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun run type-check
+      - run: bun run lint
+      - run: bun run test
+      - name: Read the vendored contract's source commit
+        id: vendored
+        run: echo "commit=$(jq -r .commit vendor/provider-contract/VENDORED.json)" >> "$GITHUB_OUTPUT"
+      # After lint: Biome would otherwise read the Archon checkout.
+      - uses: actions/checkout@v4
+        with:
+          repository: coleam00/Archon
+          ref: ${{ steps.vendored.outputs.commit }}
+          path: .archon-src
+      - run: bun run check:vendor -- --archon .archon-src
+
+  build:
+    needs: checks
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: ubuntu-latest
+            targets: --target bun-linux-x64 --target bun-linux-arm64
+          - os: windows-latest
+            targets: --target bun-windows-x64
+          # Built on macOS so the executables are signed the way the host expects.
+          - os: macos-latest
+            targets: --target bun-darwin-arm64 --target bun-darwin-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/build.ts ${{ matrix.targets }}
+      # Each runner starts the executables built for its own platform.
+      - run: bun run smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write checksums.txt
+        working-directory: dist
+        run: |
+          sha256sum archon-* > checksums.txt
+          cat checksums.txt
+      - name: Write release notes
+        run: |
+          {
+            echo '| Plugin | Version | Install |'
+            echo '| --- | --- | --- |'
+            for manifest in archon-provider-*/archon-plugin.json; do
+              dir=$(dirname "$manifest")
+              version=$(jq -r .version "$dir/package.json")
+              echo "| \`$dir\` | $version | \`archon plugin add $GITHUB_REPOSITORY/$dir@$GITHUB_REF_NAME\` |"
+            done
+          } > notes.md
+          cat notes.md
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi

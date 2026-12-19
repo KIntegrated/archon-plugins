@@ -13,8 +13,7 @@
   },
   "scripts": {
     "test": "bun test src",
-    "type-check": "tsc --noEmit -p .",
-    "build": "bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/plugin.ts --outfile dist/archon-provider-agy"
+    "type-check": "tsc --noEmit -p ."
   },
   "dependencies": {
     "@archon/provider-contract": "workspace:*",

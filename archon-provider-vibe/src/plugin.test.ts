@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { runProviderConformance } from '@archon/provider-contract/conformance';
 import { connectProvider } from '@archon/provider-contract/plugin';
+import { compileCommand } from '../../scripts/plugins';
 import { descriptor } from './descriptor';
 
 const FAKE = join(import.meta.dir, 'fixtures', 'fake-app-server.ts');
@@ -17,16 +18,7 @@ const executable = join(root, 'archon-provider-vibe');
 const home = join(root, 'home');
 
 beforeAll(() => {
-  const build = Bun.spawnSync([
-    'bun',
-    'build',
-    '--compile',
-    '--no-compile-autoload-dotenv',
-    '--no-compile-autoload-bunfig',
-    join(import.meta.dir, 'plugin.ts'),
-    '--outfile',
-    executable,
-  ]);
+  const build = Bun.spawnSync(compileCommand(join(import.meta.dir, 'plugin.ts'), executable));
   if (build.exitCode !== 0) throw new Error(build.stderr.toString());
 });
 afterAll(() => rmSync(root, { recursive: true, force: true }));

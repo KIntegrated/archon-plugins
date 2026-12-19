@@ -45,10 +45,18 @@ update the copy together with the host.
 
 ## Release
 
-Follow Archon's guide to
-[publishing a provider plugin](https://github.com/coleam00/Archon/blob/dev/packages/docs-web/src/content/docs/guides/publishing-plugins.md#provider-plugins):
-compile `<executable>-<os>-<arch>` binaries from the tagged commit, write `checksums.txt`, and
-attach both to the tag's GitHub release.
+Push a `v*` tag, for example `git tag v0.1.0 && git push origin v0.1.0`.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs the checks, compiles every
+plugin for Linux and macOS (x64 and arm64) and Windows (x64), starts each executable to
+check its descriptor, and publishes one release with all the binaries and `checksums.txt`. Raise a
+plugin's `version` in its `package.json` before tagging a release that changes it.
+
+To build and check the binaries for this machine locally:
+
+```sh
+bun run build   # dist/<executable>-<os>-<arch>
+bun run smoke
+```
 
 ## License
 
