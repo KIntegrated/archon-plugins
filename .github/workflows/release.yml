@@ -20,7 +20,7 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -32,7 +32,7 @@ jobs:
         id: vendored
         run: echo "commit=$(jq -r .commit vendor/provider-contract/VENDORED.json)" >> "$GITHUB_OUTPUT"
       # After lint: Biome would otherwise read the Archon checkout.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: coleam00/Archon
           ref: ${{ steps.vendored.outputs.commit }}
@@ -54,7 +54,7 @@ jobs:
             targets: --target bun-darwin-arm64 --target bun-darwin-x64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -76,7 +76,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
           path: dist
