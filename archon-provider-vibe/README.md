@@ -14,7 +14,8 @@ app talk to. It does not use headless `vibe -p` or `vibe-acp`. Each Archon turn:
 3. opens the session with `session/start` under a UUID Archon picks, or resumes it with
    `session/resume`, and runs one turn with `turn/start`;
 4. projects vibe's history entries onto Archon events as they complete, then stops the
-   session so vibe saves it, and reports the result.
+   session so vibe saves it (also when the turn failed or was cancelled), and reports the
+   result.
 
 Vibe stores sessions under its own home (`~/.vibe`), so the next turn's process resumes them
 by id. Vibe keeps its own authentication, `config.toml`, agents and `AGENTS.md` handling;
@@ -31,13 +32,14 @@ the plugin passes only what a node asks for.
 | `hooks: Stop` | `post_agent`, root session only. A block makes the agent continue once per turn. |
 | any other hook event | not applied; the turn reports a `vibe.hook_event_unsupported` warning |
 | spend limit (`maxBudgetUsd`) | `maxPrice`. A model without prices is refused before any spend, because vibe treats it as free and would never stop it. |
-| system prompt | `systemPrompt`: replaces vibe's product prompt. Vibe's core guidance and the project's `AGENTS.md` still apply. |
+| system prompt | `systemPrompt`: replaces vibe's product prompt. Vibe's core guidance and the project's `AGENTS.md` still apply. Vibe cannot extend its prompt, so an `appendSystemPrompt` becomes the prompt, as the contract allows. |
 | effort | `reasoningEffort`, clamped to the levels the model lists (`thinkingLevels`) |
 | turn messages | `turn/steer` into the running turn |
 
 Tool rules match vibe's tool names in either form. `bash` matches the bare name;
 `file_system.bash` or `file_system.*` match the namespaced name vibe reports.
-`bash(git *)` and `read_file(src/)` narrow a rule by the call's command or path.
+`bash(git *)` and `read_file(src/)` narrow a rule by the call's command or path. Vibe reports
+absolute paths; a relative path in a rule is resolved against the session's working directory.
 
 ## Failures
 

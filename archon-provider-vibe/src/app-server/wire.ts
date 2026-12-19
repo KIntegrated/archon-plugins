@@ -123,6 +123,8 @@ export const hookInvokeSchema = z.looseObject({
   sessionId: z.string(),
   turnId: z.string().nullish(),
   parentSessionId: z.string().nullish(),
+  /** The calling session's working directory; relative path rules resolve against it. */
+  cwd: z.string().nullish(),
   input: z.record(z.string(), z.unknown()),
 });
 export type HookInvoke = z.infer<typeof hookInvokeSchema>;

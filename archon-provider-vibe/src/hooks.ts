@@ -177,7 +177,12 @@ export class HookController {
 
   private preTool(call: HookInvoke): HookAnswer {
     const input = preToolInputSchema.parse(call.input);
-    const access = evaluateToolCall(this.policy, input.toolName, input.toolInput);
+    const access = evaluateToolCall(
+      this.policy,
+      input.toolName,
+      input.toolInput,
+      call.cwd ?? undefined
+    );
     if (!access.allowed) return { decision: 'deny', reason: access.reason };
     const matched = (this.hooks.PreToolUse ?? []).filter(entry =>
       matcherHits(entry.matcher, input.toolName)

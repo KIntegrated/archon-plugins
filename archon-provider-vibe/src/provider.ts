@@ -28,6 +28,7 @@ import { parseVibeConfig, type VibeConfig } from './config';
 import { type Connection, connect, resolveAppServerBinary } from './app-server/connect';
 import { UnsupportedServerRequest, type VibeAppServer, VibeProtocolError } from './app-server/rpc';
 import {
+  VIBE_APP_SERVER_PROTOCOL_VERSION,
   configReadSchema,
   hookInvokeSchema,
   sessionOpenResultSchema,
@@ -199,7 +200,13 @@ export class VibeProvider implements IAgentProvider {
             queue.push(...projector.handle(method, params));
             if (projector.completed) queue.wake();
           } catch (error) {
-            streamError = error instanceof Error ? error : new Error(String(error));
+            // A frame this provider cannot read is version drift between it and vibe.
+            streamError =
+              error instanceof VibeProtocolError
+                ? error
+                : new VibeProtocolError(
+                    `vibe-app-server sent ${method} in a shape this provider cannot read: ${error instanceof Error ? error.message : String(error)}`
+                  );
             queue.wake();
           }
         },
@@ -214,70 +221,98 @@ export class VibeProvider implements IAgentProvider {
       return;
     }
     const server = connection.server;
+    let sessionId: string | undefined;
+    let released = false;
+    // Stop the session so vibe saves it, then end the process. It runs before every terminal
+    // chunk: a caller that resumes right after `settled` must find the session on disk.
+    const release = async () => {
+      if (released) return;
+      released = true;
+      if (sessionId !== undefined && !closed)
+        await withTimeout(
+          server.request('session/stop', { sessionId }).catch(() => undefined),
+          SESSION_STOP_TIMEOUT_MS
+        );
+      await server.close();
+    };
+    const failed = async function* (error: unknown): AsyncGenerator<MessageChunk> {
+      await release();
+      yield {
+        type: 'result',
+        ...failureResult(classifyStartError(error)),
+        ...(sessionId !== undefined ? { sessionId } : {}),
+      };
+      yield { type: 'settled' };
+    };
 
     try {
-      // Open the session.
-      const model = options.model ?? config.model;
-      const effort = isEffortRung(nodeConfig.effort) ? nodeConfig.effort : undefined;
-      const budget = options.maxBudgetUsd;
-      const catalog =
-        effort !== undefined || budget !== undefined ? await readModels(server, cwd) : undefined;
-      const target = catalog?.models.find(entry => entry.alias === (model ?? catalog.active));
-      let reasoningEffort: string | undefined;
-      if (effort) {
-        const resolved = resolveEffort(effort, target);
-        if ('level' in resolved) reasoningEffort = resolved.level;
-        else yield { type: 'warning', code: 'vibe.effort_unsupported', message: resolved.warning };
-      }
-      // Vibe reads a model without prices as free, so its `maxPrice` would never stop it.
-      // Refuse before any spend instead of running a capped node uncapped.
-      if (budget !== undefined && !target?.costBudgetAvailable) {
-        const name = target?.alias ?? model ?? 'the active model';
-        yield {
-          type: 'result',
-          ...failureResult({
-            failure: {
-              class: 'misconfigured',
-              evidence: `vibe model '${name}' has no prices configured, so the spend limit of $${String(budget)} cannot be enforced; set input_price and output_price under [models.${name}] in ~/.vibe/config.toml`,
-            },
-          }),
-        };
-        yield { type: 'settled' };
-        return;
-      }
-      const systemPrompt =
-        options.systemPrompt !== undefined
-          ? systemPromptText(options.systemPrompt)
-          : options.appendSystemPrompt;
-      const agentConfig = {
-        cwd,
-        headless: true,
-        todoPlan: false,
-        trustWorkspace: config.trustWorkspace ?? true,
-        ...(config.approvalPolicy ? { approvalPolicy: config.approvalPolicy } : {}),
-        ...(config.agent ? { agent: config.agent } : {}),
-        ...(systemPrompt?.trim() ? { systemPrompt } : {}),
-        ...(options.maxBudgetUsd !== undefined ? { maxPrice: options.maxBudgetUsd } : {}),
-      };
-      let opened: unknown;
+      let turnId: string;
       try {
+        const model = options.model ?? config.model;
+        const effort = isEffortRung(nodeConfig.effort) ? nodeConfig.effort : undefined;
+        const budget = options.maxBudgetUsd;
+        const catalog =
+          effort !== undefined || budget !== undefined ? await readModels(server, cwd) : undefined;
+        const target = catalog?.models.find(entry => entry.alias === (model ?? catalog.active));
+        let reasoningEffort: string | undefined;
+        if (effort) {
+          const resolved = resolveEffort(effort, target);
+          if ('level' in resolved) reasoningEffort = resolved.level;
+          else
+            yield { type: 'warning', code: 'vibe.effort_unsupported', message: resolved.warning };
+        }
+        // Vibe reads a model without prices as free, so its `maxPrice` would never stop it.
+        // Refuse before any spend instead of running a capped node uncapped. A model vibe does
+        // not know is left to `session/start`, which names it.
+        if (budget !== undefined && target !== undefined && !target.costBudgetAvailable) {
+          await release();
+          yield {
+            type: 'result',
+            ...failureResult({
+              failure: {
+                class: 'misconfigured',
+                evidence: `vibe model '${target.alias}' has no prices configured, so the spend limit of $${String(budget)} cannot be enforced; set input_price and output_price for it in ~/.vibe/config.toml`,
+              },
+            }),
+          };
+          yield { type: 'settled' };
+          return;
+        }
+        const systemPrompt =
+          options.systemPrompt !== undefined
+            ? systemPromptText(options.systemPrompt)
+            : // Vibe can replace its product prompt but not extend it; the contract has a
+              // provider that cannot extend its prompt use the appended text as the prompt.
+              options.appendSystemPrompt;
+        const agentConfig = {
+          cwd,
+          headless: true,
+          todoPlan: false,
+          trustWorkspace: config.trustWorkspace ?? true,
+          ...(config.approvalPolicy ? { approvalPolicy: config.approvalPolicy } : {}),
+          ...(config.agent ? { agent: config.agent } : {}),
+          ...(systemPrompt?.trim() ? { systemPrompt } : {}),
+          ...(budget !== undefined ? { maxPrice: budget } : {}),
+        };
+        let raw: unknown;
         if (resumeSessionId !== undefined) {
           // A turn an earlier process left running would otherwise carry on ahead of this one.
-          opened = await server.request('session/resume', {
+          raw = await server.request('session/resume', {
             sessionId: resumeSessionId,
             interruptLeftTurn: true,
             agentConfig,
           });
+          sessionId = resumeSessionId;
           if (model !== undefined || reasoningEffort !== undefined) {
             await server.request('config/model/write', {
-              sessionId: resumeSessionId,
+              sessionId,
               ...(model !== undefined ? { modelAlias: model } : {}),
               ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
               sessionOnly: true,
             });
           }
         } else {
-          opened = await server.request('session/start', {
+          raw = await server.request('session/start', {
             sessionId: randomUUID(),
             // Keep the user's default model: an Archon run never rewrites vibe's config.
             sessionOnly: true,
@@ -286,52 +321,55 @@ export class VibeProvider implements IAgentProvider {
             agentConfig,
           });
         }
-      } catch (error) {
-        yield { type: 'result', ...failureResult(classifyStartError(error)) };
-        yield { type: 'settled' };
-        return;
-      }
-      const state = sessionOpenResultSchema.parse(opened).state;
-      const sessionId = state.session.id;
-      yield { type: 'session', sessionId };
-      projector = new TurnProjector(sessionId, state.session);
+        const opened = sessionOpenResultSchema.safeParse(raw);
+        if (!opened.success)
+          throw new VibeProtocolError('vibe-app-server opened the session with an unknown shape');
+        const session = opened.data.state.session;
+        sessionId = session.id;
+        projector = new TurnProjector(sessionId, session);
+        yield { type: 'session', sessionId };
 
-      // The caller may have stopped the run while the session opened: start no turn.
-      if (options.abortSignal?.aborted) return;
-
-      // Start the turn.
-      const text = options.outputFormat
-        ? withSchemaInstructions(prompt, options.outputFormat.schema)
-        : prompt;
-      let turnId: string;
-      try {
-        const started = turnStartResultSchema.parse(
+        // The caller may have stopped the run while the session opened: start no turn.
+        if (options.abortSignal?.aborted) {
+          await release();
+          return;
+        }
+        const text = options.outputFormat
+          ? withSchemaInstructions(prompt, options.outputFormat.schema)
+          : prompt;
+        const started = turnStartResultSchema.safeParse(
           await server.request('turn/start', { sessionId, message: [{ type: 'text', text }] })
         );
-        turnId = started.turn.id;
+        if (!started.success)
+          throw new VibeProtocolError('vibe-app-server started the turn with an unknown shape');
+        turnId = started.data.turn.id;
         projector.adoptTurn(turnId);
       } catch (error) {
-        yield { type: 'result', ...failureResult(classifyStartError(error)), sessionId };
-        yield { type: 'settled' };
+        yield* failed(error);
         return;
       }
+      const openSessionId = sessionId as string;
 
       // After an interrupt, wait for vibe to end the turn, but no longer than the grace period.
       let interruptDeadline = Number.POSITIVE_INFINITY;
       const interrupt = () => {
         cancelled.value = true;
         interruptDeadline = Date.now() + INTERRUPT_GRACE_MS;
-        server.request('turn/interrupt', { sessionId, expectedTurnId: turnId }).catch(() => {
-          // The turn may already have ended; closing the process below stops it either way.
-        });
+        server
+          .request('turn/interrupt', { sessionId: openSessionId, expectedTurnId: turnId })
+          .catch(() => {
+            // The turn may already have ended; closing the process below stops it either way.
+          });
         setTimeout(() => queue.wake(), INTERRUPT_GRACE_MS).unref();
         queue.wake();
       };
       // An abort during `turn/start` fired before the listener existed.
       if (options.abortSignal?.aborted) interrupt();
       else options.abortSignal?.addEventListener('abort', interrupt, { once: true });
-      if (options.turnMessages)
-        void this.steer(server, sessionId, turnId, options.turnMessages, queue);
+      let turnOver = false;
+      if (options.turnMessages) {
+        void this.steer(server, openSessionId, turnId, options.turnMessages, queue, () => turnOver);
+      }
 
       // Stream until vibe reports the turn's end, the connection ends, or an interrupt times out.
       while (true) {
@@ -339,21 +377,17 @@ export class VibeProvider implements IAgentProvider {
         if (projector.completed || streamError || closed || Date.now() >= interruptDeadline) break;
         await queue.wait();
       }
+      turnOver = true;
       options.abortSignal?.removeEventListener('abort', interrupt);
+      for (const event of queue.drain()) yield event;
       for (const event of projector.closeOpenTools()) yield event;
-      // Flush the session so a later turn's process can resume it, stopped or not.
-      if (!closed)
-        await withTimeout(
-          server.request('session/stop', { sessionId }).catch(() => undefined),
-          SESSION_STOP_TIMEOUT_MS
-        );
-      await server.close();
+      await release();
       // Cancellation reports no result and never settles: the caller stopped the turn.
       if (cancelled.value) return;
 
       let result: ProviderResult;
       if (streamError) {
-        result = { ...failureResult(classifyStartError(streamError)), sessionId };
+        result = { ...failureResult(classifyStartError(streamError)), sessionId: openSessionId };
       } else if (projector.completed) {
         result = projector.result(projector.completed);
         if (options.outputFormat && !result.isError && result.text) {
@@ -365,24 +399,28 @@ export class VibeProvider implements IAgentProvider {
           ...failureResult({
             failure: { class: 'transient', evidence: 'vibe-app-server exited during the turn' },
           }),
-          sessionId,
+          sessionId: openSessionId,
         };
       }
       yield { type: 'result', ...result };
       yield { type: 'settled' };
     } finally {
-      await server.close();
+      // A caller that stops reading the stream early still ends the process.
+      await release();
     }
   }
 
+  /** Delivers engine texts into the running turn; it stops reading once the turn is over. */
   private async steer(
     server: VibeAppServer,
     sessionId: string,
     turnId: string,
     messages: AsyncIterable<string>,
-    queue: EventQueue
+    queue: EventQueue,
+    turnOver: () => boolean
   ): Promise<void> {
     for await (const text of messages) {
+      if (turnOver()) return;
       try {
         await server.request('turn/steer', {
           sessionId,
@@ -390,6 +428,7 @@ export class VibeProvider implements IAgentProvider {
           message: [{ type: 'text', text }],
         });
       } catch (error) {
+        if (turnOver()) return;
         queue.push({
           type: 'warning',
           code: TURN_MESSAGE_REFUSED_WARNING_CODE,
@@ -405,7 +444,7 @@ export class VibeProvider implements IAgentProvider {
     let connection: Connection | undefined;
     try {
       const config = parseVibeConfig(request.assistantConfig, 'install');
-      const env = { ...process.env, ...request.env };
+      const env = buildProviderSubprocessEnv({ env: request.env });
       connection = await connect({
         binary: resolveAppServerBinary(config.vibeAppServerPath, env),
         cwd: request.cwd ?? process.cwd(),
@@ -436,7 +475,7 @@ export class VibeProvider implements IAgentProvider {
     let connection: Connection | undefined;
     try {
       const config = parseVibeConfig(request.assistantConfig, 'install');
-      const env = { ...process.env, ...request.env };
+      const env = buildProviderSubprocessEnv({ env: request.env });
       connection = await connect({
         binary: resolveAppServerBinary(config.vibeAppServerPath, env),
         cwd: process.cwd(),
@@ -462,17 +501,44 @@ export class VibeProvider implements IAgentProvider {
     request: Parameters<NonNullable<IAgentProvider['diagnose']>>[0]
   ): Promise<ProviderDiagnostics> {
     const checks: ProviderDiagnostics['checks'] = [];
+    let config: VibeConfig;
+    try {
+      config = parseVibeConfig(request.assistantConfig, 'install');
+    } catch (error) {
+      if (!(error instanceof InvalidProviderRunConfigError)) throw error;
+      checks.push({
+        id: 'vibe.config',
+        label: 'Settings',
+        status: 'fail',
+        message: `assistants.vibe.${error.fieldPath}: ${error.message}`,
+        remedy: 'Fix the key under assistants.vibe in .archon/config.yaml.',
+      });
+      return { checks };
+    }
     let connection: Connection | undefined;
     try {
-      const config = parseVibeConfig(request.assistantConfig, 'install');
       const binary = resolveAppServerBinary(config.vibeAppServerPath, process.env);
       connection = await connect({ binary, cwd: process.cwd(), env: process.env });
       checks.push({
         id: 'vibe.app_server',
         label: 'vibe-app-server',
         status: 'ok',
-        message: `${binary} ${connection.vibeVersion}, protocol 1`,
+        message: `${binary} ${connection.vibeVersion}, protocol ${String(VIBE_APP_SERVER_PROTOCOL_VERSION)}`,
       });
+    } catch (error) {
+      checks.push({
+        id: 'vibe.app_server',
+        label: 'vibe-app-server',
+        status: 'fail',
+        message: classifyStartError(error).failure.evidence,
+        remedy:
+          error instanceof VibeProtocolError
+            ? 'Update Mistral Vibe (uv tool upgrade mistral-vibe) or this plugin so their protocol versions match.'
+            : 'Install Mistral Vibe (uv tool install mistral-vibe), or set assistants.vibe.vibeAppServerPath.',
+      });
+      return { checks };
+    }
+    try {
       const model = request.model ?? config.model;
       if (model !== undefined) {
         const { models } = await readModels(connection.server, process.cwd());
@@ -488,17 +554,14 @@ export class VibeProvider implements IAgentProvider {
         });
       }
     } catch (error) {
-      const evidence = classifyStartError(error).failure.evidence;
       checks.push({
-        id: 'vibe.app_server',
-        label: 'vibe-app-server',
+        id: 'vibe.model',
+        label: 'Model',
         status: 'fail',
-        message: evidence,
-        remedy:
-          'Install Mistral Vibe (uv tool install mistral-vibe), or set assistants.vibe.vibeAppServerPath.',
+        message: classifyStartError(error).failure.evidence,
       });
     } finally {
-      await connection?.server.close();
+      await connection.server.close();
     }
     return { checks };
   }

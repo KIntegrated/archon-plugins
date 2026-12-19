@@ -137,9 +137,10 @@ export class TurnProjector {
         if (event.sessionId === this.sessionId) this.claim(event.turn.id);
         return [];
       }
-      case 'turn/retrying':
+      case 'turn/retrying': {
         // Vibe waits for a model retry: progress, not a new phase of work.
-        return [{ type: 'heartbeat' }];
+        return record(params)?.sessionId === this.sessionId ? [{ type: 'heartbeat' }] : [];
+      }
       case 'turn/completed': {
         const event = turnEventSchema.parse(params);
         if (event.sessionId === this.sessionId && this.claim(event.turn.id))

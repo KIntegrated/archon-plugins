@@ -83,6 +83,11 @@ export class VibeAppServer {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stderr?.resume();
+    // A write to a process that already died fails with EPIPE. Without a listener the
+    // stream's 'error' event would crash the plugin; the exit handler reports the death.
+    this.child.stdin?.on('error', () => {
+      this.fail(new VibeProcessError('exited', 'vibe-app-server closed its input'));
+    });
     this.exited = new Promise(resolve => {
       this.child.once('exit', (code, signal) => {
         this.fail(
@@ -144,7 +149,9 @@ export class VibeAppServer {
   }
 
   private write(message: object): void {
-    this.child.stdin?.write(`${JSON.stringify(message)}\n`);
+    const stdin = this.child.stdin;
+    if (!stdin || stdin.destroyed || stdin.writableEnded) return;
+    stdin.write(`${JSON.stringify(message)}\n`);
   }
 
   private read(data: string): void {

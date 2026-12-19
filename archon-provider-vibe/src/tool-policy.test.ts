@@ -24,6 +24,22 @@ describe('matchesToolRule', () => {
   });
 });
 
+test('a relative path rule covers the absolute paths vibe reports inside the working directory', () => {
+  const cwd = '/work/repo';
+  const inside = { file_path: '/work/repo/src/a.ts' };
+  expect(matchesToolRule('read_file(src/)', 'file_system.read_file', inside, cwd)).toBe(true);
+  expect(matchesToolRule('edit(src/*.ts)', 'file_system.edit', inside, cwd)).toBe(true);
+  expect(matchesToolRule('read_file(/work/repo/src/)', 'file_system.read_file', inside, cwd)).toBe(
+    true
+  );
+  const outside = { file_path: '/work/other/src/a.ts' };
+  expect(matchesToolRule('read_file(src/)', 'file_system.read_file', outside, cwd)).toBe(false);
+  // A command is never path-resolved.
+  expect(
+    matchesToolRule('bash(src/)', 'file_system.bash', { command: '/work/repo/src/x' }, cwd)
+  ).toBe(false);
+});
+
 describe('evaluateToolCall', () => {
   test('a denial wins over an allowance', () => {
     const decision = evaluateToolCall(

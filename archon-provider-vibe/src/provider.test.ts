@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { MessageChunk, SendQueryOptions } from '@archon/provider-contract';
@@ -202,6 +202,65 @@ describe('VibeProvider against a scripted vibe-app-server', () => {
     expect(chunks.map(chunk => chunk.type)).toEqual(['session']);
     const running = Bun.spawnSync(['pgrep', '-f', FAKE]).stdout.toString().trim();
     expect(running).toBe('');
+  });
+
+  test('a cancelled session is saved, so the next turn resumes it', async () => {
+    const abort = new AbortController();
+    let sessionId: string | undefined;
+    for await (const chunk of turn('slow', { abortSignal: abort.signal })) {
+      if (chunk.type === 'session') {
+        sessionId = chunk.sessionId;
+        setTimeout(() => abort.abort(), 100);
+      }
+    }
+    const resumed = resultOf(await collect(turn('hello', {}, sessionId)));
+    expect(resumed).toMatchObject({ sessionId, text: 'Hello from fake vibe.' });
+    expect(resumed.sessionNotFound).toBeUndefined();
+  });
+
+  test('a session whose turn failed to start is still saved under the reported id', async () => {
+    const failed = resultOf(await collect(turn('auth-fail')));
+    expect(failed.failure?.class).toBe('auth');
+    const resumed = resultOf(await collect(turn('hello', {}, failed.sessionId)));
+    expect(resumed.isError).toBeUndefined();
+  });
+
+  test('a frame the provider cannot read is protocol drift, reported as a result', async () => {
+    const chunks = await collect(turn('drift'));
+    expect(chunks.slice(-2).map(chunk => chunk.type)).toEqual(['result', 'settled']);
+    expect(resultOf(chunks).failure).toMatchObject({
+      class: 'misconfigured',
+      evidence: expect.stringContaining('history/entryAdded'),
+    });
+  });
+
+  test('a vibe process that dies mid-turn is a transient failure, not a crash', async () => {
+    const chunks = await collect(turn('die'));
+    expect(chunks.slice(-2).map(chunk => chunk.type)).toEqual(['result', 'settled']);
+    expect(resultOf(chunks).failure?.class).toBe('transient');
+  });
+
+  test('a spend limit with an unknown model reports the unknown model, not missing prices', async () => {
+    const result = resultOf(
+      await collect(turn('hello', { maxBudgetUsd: 1, assistantConfig: { model: 'nope' } }))
+    );
+    expect(result.failure).toMatchObject({
+      class: 'misconfigured',
+      evidence: expect.stringContaining('Unknown model: nope'),
+    });
+  });
+
+  test('turn messages steer the running turn, and none is sent after it ends', async () => {
+    const abort = new AbortController();
+    async function* messages() {
+      yield 'also check the tests';
+      await Bun.sleep(400);
+      yield 'too late';
+    }
+    for await (const chunk of turn('slow', { abortSignal: abort.signal, turnMessages: messages() }))
+      if (chunk.type === 'session') setTimeout(() => abort.abort(), 200);
+    await Bun.sleep(400);
+    expect(readFileSync(join(home, 'steered.log'), 'utf8')).toBe('also check the tests\n');
   });
 
   test('a workflow hook event vibe has no point for is reported, not dropped silently', async () => {

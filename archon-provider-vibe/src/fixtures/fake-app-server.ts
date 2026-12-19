@@ -10,17 +10,22 @@
 //   "price-limit"  the turn is interrupted by vibe's price budget
 //   "json"         the reply is a JSON object
 //   "slow"         the turn runs until `turn/interrupt`
+//   "drift"        a history entry arrives in a shape the provider cannot read
+//   "die"          the process exits in the middle of the turn
 //
 // Sessions persist across processes in FAKE_VIBE_HOME, as vibe's do under ~/.vibe.
 // biome-ignore-all lint/suspicious/noExplicitAny: the fixture reads JSON-RPC frames it does not type.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const home = process.env.FAKE_VIBE_HOME ?? '/tmp/fake-vibe-home';
 mkdirSync(home, { recursive: true });
 const sessionsFile = join(home, 'sessions.json');
-const knownSessions = (): Record<string, { inputTokens: number; outputTokens: number }> =>
+type Usage = { inputTokens: number; outputTokens: number };
+const savedSessions = (): Record<string, Usage> =>
   existsSync(sessionsFile) ? JSON.parse(readFileSync(sessionsFile, 'utf8')) : {};
+// Like vibe, a session reaches disk only when `session/stop` flushes it.
+const openSessions = new Map<string, Usage>();
 
 let registeredHooks: string[] = [];
 let nextServerId = 1;
@@ -182,9 +187,9 @@ async function runTurn(sessionId: string, turnId: string, prompt: string): Promi
     patch: [{ op: 'replace', path: '/model', value: 'fake-model' }],
   });
   const complete = (fields: object) => {
-    const usage = knownSessions()[sessionId] ?? { inputTokens: 0, outputTokens: 0 };
+    const usage = openSessions.get(sessionId) ?? { inputTokens: 0, outputTokens: 0 };
     const next = { inputTokens: usage.inputTokens + 100, outputTokens: usage.outputTokens + 10 };
-    writeFileSync(sessionsFile, JSON.stringify({ ...knownSessions(), [sessionId]: next }));
+    openSessions.set(sessionId, next);
     notify('session/updated', {
       sessionId,
       patch: [
@@ -225,6 +230,11 @@ async function runTurn(sessionId: string, turnId: string, prompt: string): Promi
   if (prompt.includes('price-limit')) {
     return complete({ status: 'interrupted', budgetStopReason: 'price_limit' });
   }
+  if (prompt.includes('drift')) {
+    // An entry without the `id` every history entry carries.
+    return notify('history/entryAdded', { sessionId, turnId, entry: { type: 'message' } });
+  }
+  if (prompt.includes('die')) process.exit(3);
   if (prompt.includes('slow')) {
     await new Promise<void>(resolve => (interruptTurn = resolve));
     return complete({ status: 'interrupted' });
@@ -325,13 +335,7 @@ async function handle(id: unknown, method: string, params: any): Promise<void> {
       if (params.model && !['fake-model', 'free-model'].includes(params.model)) {
         return fail('invalid_params', `Unknown model: ${params.model}`);
       }
-      writeFileSync(
-        sessionsFile,
-        JSON.stringify({
-          ...knownSessions(),
-          [params.sessionId]: { inputTokens: 0, outputTokens: 0 },
-        })
-      );
+      openSessions.set(params.sessionId, { inputTokens: 0, outputTokens: 0 });
       return ok({
         lastEventId: 0,
         state: {
@@ -342,7 +346,8 @@ async function handle(id: unknown, method: string, params: any): Promise<void> {
       });
     }
     case 'session/resume': {
-      const usage = knownSessions()[params.sessionId];
+      const usage = savedSessions()[params.sessionId];
+      if (usage) openSessions.set(params.sessionId, usage);
       if (!usage)
         return fail('not_found', `Session not found: ${params.sessionId}`, {
           harnessCode: 'session_not_found',
@@ -380,12 +385,20 @@ async function handle(id: unknown, method: string, params: any): Promise<void> {
       return;
     }
     case 'turn/steer':
+      appendFileSync(join(home, 'steered.log'), `${params.message?.[0]?.text ?? ''}\n`);
       return ok({ accepted: true, lastEventId: eventId, turnId: params.expectedTurnId });
     case 'turn/interrupt':
       interruptTurn?.();
       return ok({ accepted: true, lastEventId: eventId });
-    case 'session/stop':
+    case 'session/stop': {
+      const usage = openSessions.get(params.sessionId);
+      if (usage)
+        writeFileSync(
+          sessionsFile,
+          JSON.stringify({ ...savedSessions(), [params.sessionId]: usage })
+        );
       return ok({});
+    }
     default:
       return send({ id, error: { code: -32601, message: `unknown method ${method}` } });
   }
