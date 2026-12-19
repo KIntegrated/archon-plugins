@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { NodeConfig, ProviderEvent, ProviderWarning } from '@archon/provider-contract';
 import {
+  hasToolPolicy,
   hookMatcherPolicySchema,
   type HookAuditEntry,
   type HookMatcherPolicy,
@@ -11,13 +12,16 @@ import {
 } from './hook-eval';
 
 export interface PreparedTurnHooks {
-  /** Ephemeral directory mounted via `--add-dir` so `agy` discovers `.agents/hooks.json`. */
+  /**
+   * Ephemeral directory mounted via `--add-dir` so `agy` discovers `.agents/hooks.json`. It
+   * holds nothing else: whatever is in it is in the agent's workspace.
+   */
   dir: string;
   /** Append-only NDJSON file where `--hook-eval` records each hook execution. */
   eventLogPath: string;
   /** Non-fatal translation warnings (e.g., unsupported Archon hook event names). */
   warnings: ProviderWarning[];
-  /** Remove the ephemeral directory when the turn completes or cancels. */
+  /** Remove the turn's hook files when the turn completes or cancels. */
   cleanup: () => Promise<void>;
 }
 
@@ -55,11 +59,22 @@ export function buildHookEvalCommand(
   return parts.map(shellQuote).join(' ');
 }
 
-function parseMatchers(entries: readonly unknown[]): HookMatcherPolicy[] {
+function parseMatchers(
+  event: string,
+  entries: readonly unknown[],
+  warnings: ProviderWarning[]
+): HookMatcherPolicy[] {
   const parsedMatchers: HookMatcherPolicy[] = [];
-  for (const item of entries) {
+  for (const [index, item] of entries.entries()) {
     const parsed = hookMatcherPolicySchema.safeParse(item);
-    if (parsed.success) parsedMatchers.push(parsed.data);
+    if (parsed.success) {
+      parsedMatchers.push(parsed.data);
+      continue;
+    }
+    warnings.push({
+      code: 'agy.hook_entry_invalid',
+      message: `Workflow hook ${event}[${index}] is not a matcher Antigravity (agy) can run (${parsed.error.issues[0]?.message ?? 'invalid'}); it was skipped.`,
+    });
   }
   return parsedMatchers;
 }
@@ -84,7 +99,7 @@ function parseNodeHooks(rawHooks: unknown): {
       });
       continue;
     }
-    const parsedMatchers = parseMatchers(entries);
+    const parsedMatchers = parseMatchers(event, entries, warnings);
     if (parsedMatchers.length > 0) {
       mapped[agyEvent] = [...(mapped[agyEvent] ?? []), ...parsedMatchers];
     }
@@ -100,9 +115,8 @@ function maxHookTimeout(entries: readonly HookMatcherPolicy[] | undefined): numb
 
 function buildAgyHooksJson(policy: HookPolicy, command: string): Record<string, unknown> {
   const hookSpec: Record<string, unknown> = {};
-  const hasToolPolicy = policy.allowedTools !== undefined || (policy.deniedTools?.length ?? 0) > 0;
   const hasPreToolHooks = (policy.hooks.PreToolUse?.length ?? 0) > 0;
-  if (hasToolPolicy || hasPreToolHooks) {
+  if (hasToolPolicy(policy) || hasPreToolHooks) {
     const timeout = maxHookTimeout(policy.hooks.PreToolUse);
     hookSpec.PreToolUse = [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }];
   }
@@ -122,32 +136,33 @@ function buildAgyHooksJson(policy: HookPolicy, command: string): Record<string, 
 }
 
 /**
- * Prepare an ephemeral `--add-dir` directory containing `.agents/hooks.json` when the node
- * configures tool restrictions or workflow hooks. Returns `undefined` when nothing is needed.
+ * Prepare the turn's hook files when the node configures tool restrictions or workflow hooks.
+ * Returns no `prepared` when nothing is needed.
+ *
+ * The policy and the audit log sit beside the mounted directory, not in it: `--add-dir` puts
+ * that directory in the agent's workspace, and an agent that could edit its own policy could
+ * lift its own restrictions.
  */
 export async function prepareTurnHooks(
   nodeConfig: NodeConfig | undefined,
   selfEntryPath?: string
 ): Promise<{ prepared?: PreparedTurnHooks; warnings: ProviderWarning[] }> {
   if (!nodeConfig) return { warnings: [] };
-  const hasToolPolicy =
-    nodeConfig.allowed_tools !== undefined || (nodeConfig.denied_tools?.length ?? 0) > 0;
   const { mapped, warnings } = parseNodeHooks(nodeConfig.hooks);
-  const hasHooks = Object.keys(mapped).length > 0;
-  if (!hasToolPolicy && !hasHooks) return { warnings };
-
-  const dir = await mkdtemp(join(tmpdir(), 'archon-agy-hooks-'));
-  const agentsDir = join(dir, '.agents');
-  await mkdir(agentsDir, { recursive: true });
-  const policyPath = join(dir, 'policy.json');
-  const eventLogPath = join(dir, 'hook-events.jsonl');
-
-  const policy: HookPolicy = {
+  const toolPolicy = {
     ...(nodeConfig.allowed_tools !== undefined ? { allowedTools: nodeConfig.allowed_tools } : {}),
     ...(nodeConfig.denied_tools !== undefined ? { deniedTools: nodeConfig.denied_tools } : {}),
-    hooks: mapped,
-    eventLogPath,
   };
+  if (!hasToolPolicy(toolPolicy) && Object.keys(mapped).length === 0) return { warnings };
+
+  const root = await mkdtemp(join(tmpdir(), 'archon-agy-hooks-'));
+  const dir = join(root, 'workspace');
+  const agentsDir = join(dir, '.agents');
+  await mkdir(agentsDir, { recursive: true });
+  const policyPath = join(root, 'policy.json');
+  const eventLogPath = join(root, 'hook-events.jsonl');
+
+  const policy: HookPolicy = { ...toolPolicy, hooks: mapped, eventLogPath };
   await writeFile(policyPath, JSON.stringify(policy, null, 2), 'utf8');
 
   const command = buildHookEvalCommand(policyPath, selfEntryPath);
@@ -161,7 +176,7 @@ export async function prepareTurnHooks(
       eventLogPath,
       warnings,
       cleanup: async () => {
-        await rm(dir, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       },
     },
   };

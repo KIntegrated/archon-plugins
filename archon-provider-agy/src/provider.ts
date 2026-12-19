@@ -3,6 +3,7 @@ import {
   buildProviderSubprocessEnv,
   clampEffort,
   type CredentialStatus,
+  InvalidProviderRunConfigError,
   type IAgentProvider,
   type MessageChunk,
   type ProviderCapabilities,
@@ -24,7 +25,7 @@ import {
 } from './acp-client';
 import { resolveAgyBinary } from './binary';
 import { AGY_CAPABILITIES, AGY_EFFORTS, type AgyMode } from './capabilities';
-import { parseAgyConfig, type AgyProviderDefaults } from './config';
+import { configErrorEvidence, parseAgyConfig, type AgyProviderDefaults } from './config';
 import { AgyClassifiedError, failureClassOfThrown, failureResult } from './errors';
 import { readQuotaNotice } from './quota-notice';
 import { drainHookAuditEvents, prepareTurnHooks, type PreparedTurnHooks } from './hooks';
@@ -93,6 +94,13 @@ function classifyError(error: unknown): {
   evidence: string;
   resetAt?: string;
 } {
+  if (error instanceof InvalidProviderRunConfigError) {
+    return {
+      failureClass: 'misconfigured',
+      subtype: 'agy_invalid_config',
+      evidence: configErrorEvidence(error),
+    };
+  }
   if (error instanceof AgyClassifiedError) {
     return {
       failureClass: error.failureClass,
@@ -298,7 +306,13 @@ export class AgyProvider implements IAgentProvider {
     if (request.execContext?.kind === 'container') {
       return { state: 'not_checked', source: 'native' };
     }
-    const config = parseAgyConfig(request.assistantConfig ?? {});
+    let config: AgyProviderDefaults;
+    try {
+      config = parseAgyConfig(request.assistantConfig, 'install');
+    } catch (error) {
+      if (!(error instanceof InvalidProviderRunConfigError)) throw error;
+      return { state: 'check_failed', source: 'native', evidence: configErrorEvidence(error) };
+    }
     const env = buildProviderSubprocessEnv({ env: request.env, execContext: request.execContext });
     let binaryPath: string;
     try {
@@ -345,7 +359,23 @@ export class AgyProvider implements IAgentProvider {
   async diagnose(
     request: Parameters<NonNullable<IAgentProvider['diagnose']>>[0]
   ): Promise<ProviderDiagnostics> {
-    const config = parseAgyConfig(request.assistantConfig ?? {});
+    let config: AgyProviderDefaults;
+    try {
+      config = parseAgyConfig(request.assistantConfig, 'install');
+    } catch (error) {
+      if (!(error instanceof InvalidProviderRunConfigError)) throw error;
+      return {
+        checks: [
+          {
+            id: 'agy-config',
+            label: 'Antigravity settings',
+            status: 'fail',
+            message: configErrorEvidence(error),
+            remedy: 'Fix the key under assistants.agy in .archon/config.yaml.',
+          },
+        ],
+      };
+    }
     let binary: { path: string; source: string };
     try {
       binary = resolveAgyBinary(config.agyBinaryPath, process.env);
@@ -404,17 +434,29 @@ export class AgyProvider implements IAgentProvider {
     }
   }
 
+  /**
+   * Lists the models the CLI's own login offers. Archon delivers agy no credential, so the
+   * `user` scope has no connection of its own: answering it from the install login would
+   * show a user models they never connected.
+   */
   async listModels(
     request: Parameters<NonNullable<IAgentProvider['listModels']>>[0]
   ): Promise<ProviderModelCatalog> {
-    const binary = resolveAgyBinary(undefined, process.env);
+    if (request.scope === 'user') return { state: 'not_connected' };
+    let binaryPath: string;
+    const env = buildProviderSubprocessEnv({ env: request.env });
+    try {
+      const config = parseAgyConfig(request.assistantConfig, 'install');
+      binaryPath = resolveAgyBinary(config.agyBinaryPath, env).path;
+    } catch (error) {
+      if (error instanceof InvalidProviderRunConfigError) {
+        return { state: 'failed', reason: configErrorEvidence(error) };
+      }
+      if (error instanceof AgyClassifiedError) return { state: 'failed', reason: error.message };
+      throw error;
+    }
     const client = new AcpClient(
-      this.spawner({
-        binaryPath: binary.path,
-        args: ['acp', '--stdio'],
-        cwd: tmpdir(),
-        env: process.env,
-      })
+      this.spawner({ binaryPath, args: ['acp', '--stdio'], cwd: tmpdir(), env })
     );
     try {
       await client.request(
@@ -433,6 +475,12 @@ export class AgyProvider implements IAgentProvider {
       }));
       client.notify('session/close', { sessionId: session.sessionId });
       return { state: 'models', models };
+    } catch (error) {
+      request.signal.throwIfAborted();
+      if (error instanceof AgyRpcError && error.code === ACP_AUTH_REQUIRED_CODE) {
+        return { state: 'not_connected' };
+      }
+      return { state: 'failed', reason: safeDiagnosticDetail(error) };
     } finally {
       await client.close();
     }
@@ -452,8 +500,15 @@ export class AgyProvider implements IAgentProvider {
       }
     } catch (error) {
       if (options?.abortSignal?.aborted === true) throw error;
-      if (!resultReported) {
-        const classified = classifyError(error);
+      const classified = classifyError(error);
+      if (resultReported) {
+        // The turn already has its result; a failure while closing it must still be seen.
+        yield {
+          type: 'warning',
+          code: 'agy.after_result_failed',
+          message: `Antigravity failed after its result: ${classified.subtype}`,
+        };
+      } else {
         yield failureResult(
           classified.failureClass,
           classified.subtype,
@@ -481,7 +536,7 @@ export class AgyProvider implements IAgentProvider {
       );
     }
 
-    const config = parseAgyConfig(options?.assistantConfig ?? {});
+    const config = parseAgyConfig(options?.assistantConfig);
     const env = buildProviderSubprocessEnv(options);
     const binary = resolveAgyBinary(config.agyBinaryPath, env);
     const { prepared: turnHooks, warnings } = await prepareTurnHooks(

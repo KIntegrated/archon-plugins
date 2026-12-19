@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import { InvalidProviderRunConfigError } from '@archon/provider-contract';
 import pkg from '../package.json';
-import { parseAgyConfig, parseAgyConfigStrict } from './config';
+import { parseAgyConfig } from './config';
 import { descriptor } from './descriptor';
 
 describe('agy config schemas', () => {
@@ -30,7 +30,7 @@ describe('agy config schemas', () => {
     { unknownKey: true },
   ];
 
-  test('descriptor JSON schemas match parseAgyConfigStrict across all scopes', () => {
+  test('descriptor JSON schemas match parseAgyConfig across all scopes', () => {
     const { config } = descriptor;
     if (!config) throw new Error('descriptor declares no config schemas');
     for (const scope of ['install', 'run', 'snapshot'] as const) {
@@ -38,7 +38,7 @@ describe('agy config schemas', () => {
       for (const fixture of [{}, valid, ...invalidCases]) {
         let accepted = true;
         try {
-          parseAgyConfigStrict(fixture, scope);
+          parseAgyConfig(fixture, scope);
         } catch (error) {
           expect(error).toBeInstanceOf(InvalidProviderRunConfigError);
           accepted = false;
@@ -53,7 +53,7 @@ describe('agy config schemas', () => {
   });
 
   test('snapshot scope preserves portable fields and strips local-only fields', () => {
-    const snapshot = parseAgyConfigStrict(valid, 'snapshot');
+    const snapshot = parseAgyConfig(valid, 'snapshot');
     expect(snapshot).toEqual({
       model: 'gemini-3.8-flash-medium',
       effort: 'high',
@@ -67,14 +67,17 @@ describe('agy config schemas', () => {
     expect(snapshot).not.toHaveProperty('includeDefaultCustomizations');
   });
 
-  test('lenient parser drops invalid fields while keeping valid ones', () => {
-    const parsed = parseAgyConfig({
-      model: ' gemini-3.8-flash ',
-      effort: 'invalid-rung',
-      sandbox: true,
-      unknownKey: 'drop-me',
-    });
-    expect(parsed).toEqual({ model: 'gemini-3.8-flash', sandbox: true });
+  test.each([
+    [{ sandbox: 'yes' }, 'sandbox'],
+    [{ effort: 'invalid-rung' }, 'effort'],
+    [{ unknownKey: true }, 'unknownKey'],
+  ])('an invalid setting is refused by name, never dropped: %j', (raw, fieldPath) => {
+    expect(() => parseAgyConfig(raw)).toThrow(InvalidProviderRunConfigError);
+    try {
+      parseAgyConfig(raw);
+    } catch (error) {
+      expect((error as InvalidProviderRunConfigError).fieldPath).toBe(fieldPath);
+    }
   });
 
   test('descriptor version stays derived from package.json', () => {

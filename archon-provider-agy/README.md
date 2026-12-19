@@ -21,7 +21,8 @@ or set `agyBinaryPath`.
 
 ## Configuration
 
-Under `assistants.agy` in `.archon/config.yaml`:
+Under `assistants.agy` in `.archon/config.yaml`. A value that does not fit is refused by name and
+fails the node as `misconfigured`; it is never dropped.
 
 - `model`: Model family (e.g. `gemini-3.8-flash`) or full model id (e.g. `gemini-3.8-flash-high`).
 - `effort`: Reasoning depth (`low`, `medium`, `high`, `xhigh`).

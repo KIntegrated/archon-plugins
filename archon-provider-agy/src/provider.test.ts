@@ -385,6 +385,57 @@ describe('AgyProvider conformance and runtime behavior', () => {
     }
   });
 
+  test('listModels answers from the configured binary, and never for the user scope', async () => {
+    const wrapper = await createFakeBinaryWrapper();
+    const provider = new AgyProvider(createFakeSpawner().spawner, pluginEntry);
+    const request = { env: {}, signal: AbortSignal.timeout(5000) };
+
+    const listed = await provider.listModels({
+      ...request,
+      scope: 'install',
+      assistantConfig: { agyBinaryPath: wrapper },
+    });
+    expect(listed.state).toBe('models');
+    expect(
+      await provider.listModels({
+        ...request,
+        scope: 'user',
+        assistantConfig: { agyBinaryPath: wrapper },
+      })
+    ).toEqual({ state: 'not_connected' });
+    expect(
+      await provider.listModels({
+        ...request,
+        scope: 'install',
+        assistantConfig: { agyBinaryPath: '/nonexistent/agy' },
+      })
+    ).toMatchObject({ state: 'failed' });
+    expect(
+      await provider.listModels({
+        ...request,
+        scope: 'install',
+        assistantConfig: { agyBinaryPath: wrapper, sandbox: 'yes' },
+      })
+    ).toEqual({ state: 'failed', reason: expect.stringContaining('assistants.agy.sandbox') });
+  });
+
+  test('a turn with an invalid setting fails as misconfigured and starts no CLI', async () => {
+    const wrapper = await createFakeBinaryWrapper();
+    const { spawner, spawnedArgs } = createFakeSpawner();
+    const chunks = await Array.fromAsync(
+      new AgyProvider(spawner, pluginEntry).sendQuery('hello', tmpdir(), undefined, {
+        assistantConfig: { agyBinaryPath: wrapper, sandbox: 'yes' },
+      })
+    );
+    const result = chunks.find(chunk => chunk.type === 'result');
+    expect(result?.type === 'result' && result.failure?.class).toBe('misconfigured');
+    expect(result?.type === 'result' && result.failure?.evidence).toContain(
+      'assistants.agy.sandbox'
+    );
+    expect(spawnedArgs).toEqual([]);
+    expect(chunks.at(-1)).toEqual({ type: 'settled' });
+  });
+
   test('handles spawn ENOENT without hanging, rejects container exec, and redacts crash stderr from checkCredential/diagnose', async () => {
     const wrapper = await createFakeBinaryWrapper();
     const enoentSpawner: AcpSpawner = ({ cwd, env }) =>

@@ -1,6 +1,6 @@
 export { AGY_CAPABILITIES, AGY_EFFORTS, AGY_KNOWN_TOOL_NAMES, AGY_MODES } from './capabilities';
 export type { AgyEffort, AgyMode } from './capabilities';
-export { configSchemas, parseAgyConfig, parseAgyConfigStrict } from './config';
+export { configErrorEvidence, configSchemas, parseAgyConfig } from './config';
 export type { AgyProviderDefaults } from './config';
 export { AGY_PROVIDER_VERSION, descriptor } from './descriptor';
 export { AgyProvider } from './provider';

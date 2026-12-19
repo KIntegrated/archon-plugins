@@ -86,12 +86,25 @@ function matchesToolName(ruleTool: string, toolName: string): boolean {
   return ruleTool.includes('*') ? globToRegex(ruleTool).test(toolName) : false;
 }
 
+/** Whether a policy restricts tools at all: an allow list, even empty, or a deny rule. */
+export function hasToolPolicy(policy: Pick<HookPolicy, 'allowedTools' | 'deniedTools'>): boolean {
+  return policy.allowedTools !== undefined || (policy.deniedTools?.length ?? 0) > 0;
+}
+
 /** Evaluate `deniedTools` (highest priority) and `allowedTools` against a tool call. */
 export function evaluateToolAccess(
   policy: Pick<HookPolicy, 'allowedTools' | 'deniedTools'>,
   toolName: string,
   args: Record<string, unknown> | undefined
 ): { allowed: true } | { allowed: false; reason: string } {
+  // A call that names no tool can match no deny rule, so letting it through would bypass
+  // `denied_tools` whenever the CLI's payload changes shape.
+  if (hasToolPolicy(policy) && toolName.length === 0) {
+    return {
+      allowed: false,
+      reason: 'The tool call names no tool, so Archon workflow policy cannot check it.',
+    };
+  }
   if (policy.deniedTools?.some(rule => matchesToolRule(rule, toolName, args))) {
     return {
       allowed: false,
@@ -180,7 +193,6 @@ function evaluatePreToolUse(
 ): { output: Record<string, unknown>; hookName: string; shouldAudit: boolean } {
   const toolName = payload.toolCall?.name ?? '';
   const args = payload.toolCall?.args;
-  const hasToolPolicy = policy.allowedTools !== undefined || (policy.deniedTools?.length ?? 0) > 0;
   const access = evaluateToolAccess(policy, toolName, args);
   if (!access.allowed) {
     return {
@@ -202,7 +214,7 @@ function evaluatePreToolUse(
   return {
     hookName: matchedNodeHook ? 'archon-node-hooks' : 'archon-tool-policy',
     output: { decision: 'allow' },
-    shouldAudit: hasToolPolicy || matchedNodeHook,
+    shouldAudit: hasToolPolicy(policy) || matchedNodeHook,
   };
 }
 
@@ -328,12 +340,15 @@ export async function runHookEvalFromArgs(argv: readonly string[]): Promise<numb
     return 1;
   }
 
+  // The event is read before the policy, so a policy that cannot be read still knows which
+  // hook it is failing. A PreToolUse hook that fails, or one whose event cannot be read, denies
+  // the call: the evaluator exists to enforce the node's tool policy, and must not fail open.
   let eventName: string | undefined;
   try {
-    const policy = hookPolicySchema.parse(JSON.parse(readFileSync(policyPath, 'utf8')));
     const rawStdin = await new Response(Bun.stdin.stream()).text();
     const payload = rawStdin.trim() ? (JSON.parse(rawStdin) as HookStdinPayload) : {};
     eventName = payload.hookEventName;
+    const policy = hookPolicySchema.parse(JSON.parse(readFileSync(policyPath, 'utf8')));
     const { output, audit } = evaluateHookPayload(policy, payload);
 
     if (policy.eventLogPath && audit) {
@@ -347,7 +362,7 @@ export async function runHookEvalFromArgs(argv: readonly string[]): Promise<numb
     return 0;
   } catch {
     const fallback =
-      eventName === 'PreToolUse'
+      eventName === 'PreToolUse' || eventName === undefined
         ? { decision: 'deny', reason: 'Archon hook policy evaluator failed.' }
         : {};
     process.stdout.write(`${JSON.stringify(fallback)}\n`);

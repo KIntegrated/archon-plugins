@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import {
   evaluateHookPayload,
   evaluateToolAccess,
@@ -113,6 +113,14 @@ describe('lifecycle hook evaluation', () => {
   });
 });
 
+describe('a call that names no tool', () => {
+  test('is denied under any tool policy and allowed without one', () => {
+    expect(evaluateToolAccess({ deniedTools: ['run_command'] }, '', undefined).allowed).toBe(false);
+    expect(evaluateToolAccess({ allowedTools: ['read_file'] }, '', undefined).allowed).toBe(false);
+    expect(evaluateToolAccess({}, '', undefined).allowed).toBe(true);
+  });
+});
+
 describe('ephemeral turn hook bundle', () => {
   test('writes .agents/hooks.json, executes --hook-eval, logs audit events, and cleans up', async () => {
     const pluginEntry = resolve(import.meta.dir, 'plugin.ts');
@@ -131,6 +139,14 @@ describe('ephemeral turn hook bundle', () => {
     expect(warnings[0]?.code).toBe('agy.hook_event_unsupported');
     expect(prepared).toBeDefined();
     if (!prepared) return;
+
+    // The mounted directory is in the agent's workspace: it holds the hooks file and nothing
+    // the agent could edit to change its own policy.
+    expect(readdirSync(prepared.dir, { recursive: true }).sort()).toEqual([
+      '.agents',
+      join('.agents', 'hooks.json'),
+    ]);
+    expect(prepared.eventLogPath.startsWith(prepared.dir)).toBe(false);
 
     const hooksJsonPath = join(prepared.dir, '.agents', 'hooks.json');
     expect(existsSync(hooksJsonPath)).toBe(true);
@@ -196,5 +212,38 @@ describe('ephemeral turn hook bundle', () => {
     const dir = prepared.dir;
     await prepared.cleanup();
     expect(existsSync(dir)).toBe(false);
+    expect(existsSync(prepared.eventLogPath)).toBe(false);
+  });
+
+  test('the evaluator denies a tool call when it cannot read its policy or its input', async () => {
+    const { prepared } = await prepareTurnHooks(
+      { denied_tools: ['run_command'] },
+      resolve(import.meta.dir, 'plugin.ts')
+    );
+    if (!prepared) throw new Error('expected hooks');
+    try {
+      const hooksJson = JSON.parse(
+        readFileSync(join(prepared.dir, '.agents', 'hooks.json'), 'utf8')
+      ) as { 'archon-hooks': { PreToolUse: { hooks: { command: string }[] }[] } };
+      const command = hooksJson['archon-hooks'].PreToolUse[0].hooks[0].command;
+      const run = (input: string): unknown =>
+        JSON.parse(spawnSync('sh', ['-c', command], { input, encoding: 'utf8' }).stdout);
+
+      expect(run('not json')).toMatchObject({ decision: 'deny' });
+      rmSync(join(dirname(prepared.dir), 'policy.json'));
+      expect(
+        run(JSON.stringify({ hookEventName: 'PreToolUse', toolCall: { name: 'read_file' } }))
+      ).toMatchObject({ decision: 'deny' });
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  test('a hook entry agy cannot run is skipped with a warning, not silently', async () => {
+    const { prepared, warnings } = await prepareTurnHooks({
+      hooks: { PreToolUse: [{ matcher: 'run_command' }] },
+    });
+    expect(prepared).toBeUndefined();
+    expect(warnings.map(warning => warning.code)).toEqual(['agy.hook_entry_invalid']);
   });
 });
