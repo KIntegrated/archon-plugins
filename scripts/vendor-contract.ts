@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -46,9 +47,11 @@ function git(archon: string, args: string[]): Buffer {
 /** Extracts the contract package at `commit` into a fresh directory, already transformed. */
 function extract(archon: string, commit: string, ref: string): string {
   const staging = mkdtempSync(join(tmpdir(), 'archon-contract-'));
-  const archive = git(archon, ['archive', '--format=tar', commit, PACKAGE_PATH]);
+  // Archon's LICENSE travels with the copy: its MIT terms require the notice.
+  const archive = git(archon, ['archive', '--format=tar', commit, PACKAGE_PATH, 'LICENSE']);
   execFileSync('tar', ['-x', '-C', staging], { input: archive });
   const extracted = join(staging, PACKAGE_PATH);
+  renameSync(join(staging, 'LICENSE'), join(extracted, 'LICENSE'));
   for (const file of walk(extracted)) {
     if (file.endsWith('.test.ts')) rmSync(file);
   }

@@ -32,8 +32,8 @@ Each plugin is a top-level `archon-provider-<id>` folder with its `archon-plugin
 ## The vendored contract
 
 `vendor/provider-contract` is Archon's `@archon/provider-contract` at one commit, recorded in
-`VENDORED.json`. The contract is not on npm yet. `scripts/vendor-contract.ts` is the only writer
-of the copy:
+`VENDORED.json`, together with Archon's LICENSE. The contract is not on npm yet.
+`scripts/vendor-contract.ts` is the only writer of the copy:
 
 ```sh
 bun run vendor:contract -- --ref upstream/dev --archon ../Archon   # update the copy
@@ -52,4 +52,5 @@ attach both to the tag's GitHub release.
 
 ## License
 
-[MIT](LICENSE), like Archon.
+[MIT](LICENSE), like Archon. The vendored contract keeps Archon's own
+[LICENSE](vendor/provider-contract/LICENSE).
