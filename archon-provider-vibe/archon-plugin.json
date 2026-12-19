@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "kind": "provider",
+  "name": "provider-vibe",
+  "description": "Mistral Vibe CLI agent provider, driven through vibe-app-server.",
+  "executable": "archon-provider-vibe",
+  "compatibility": { "archon": ">=0.19.0" }
+}

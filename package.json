@@ -1,0 +1,21 @@
+{
+  "name": "archon-plugins",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "vendor/*",
+    "archon-provider-*"
+  ],
+  "scripts": {
+    "vendor:contract": "bun scripts/vendor-contract.ts",
+    "check:vendor": "bun scripts/vendor-contract.ts --check",
+    "type-check": "bun run --filter '*' type-check",
+    "test": "bun run --filter './archon-provider-*' test",
+    "lint": "biome check ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@types/bun": "1.4.5",
+    "typescript": "^5.3.0"
+  }
+}
