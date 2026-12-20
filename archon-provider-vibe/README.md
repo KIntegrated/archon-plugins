@@ -9,13 +9,23 @@ The plugin drives `vibe-app-server`, the JSON-RPC server vibe's own terminal UI 
 app talk to. It does not use headless `vibe -p` or `vibe-acp`. Each Archon turn:
 
 1. starts a dedicated `vibe-app-server` (client hooks are refused on vibe's shared server);
-2. registers Archon's client hooks in `initialize`, and refuses to go on if vibe did not
-   acknowledge every one of them;
+2. registers Archon's client hooks in `initialize` — the governance hooks are required and
+   the connection is refused if vibe did not acknowledge one of them; the `post_llm` usage
+   hook is best-effort, and a vibe that predates it is retried without it;
 3. opens the session with `session/start` under a UUID Archon picks, or resumes it with
    `session/resume`, and runs one turn with `turn/start`;
 4. projects vibe's history entries onto Archon events as they complete, then stops the
    session so vibe saves it (also when the turn failed or was cancelled), and reports the
    result.
+
+## Usage and cost
+
+Each turn's result reports token totals from the session's running usage, plus a
+per-model-call breakdown (`tokens.calls`) collected from the `post_llm` client hook vibe
+invokes after every model response. The breakdown is marked `callsPartial`: whether the
+hooked calls cover the session's totals cannot be verified. A monetary `cost` is reported
+only for models with prices in vibe's `config.toml` (`input_price` / `output_price` /
+`cached_input_price`); an unpriced model reports no cost rather than $0.
 
 Vibe stores sessions under its own home (`~/.vibe`), so the next turn's process resumes them
 by id. Vibe keeps its own authentication, `config.toml`, agents and `AGENTS.md` handling;
@@ -88,8 +98,6 @@ Install vibe and sign in with `uv tool install mistral-vibe` and `vibe --setup`.
   followed as subtasks yet; the turn settles when vibe completes it.
 - **No native tools, session fork or container execution.** Vibe supports client tools
   (`clientToolDefinitions`) and `session/fork`; this plugin does not implement them yet.
-- **Cost is reported only for priced models.** Vibe reports prices of 0 for its catalog
-  models unless `config.toml` sets them, and the plugin reports no cost rather than $0.
 
 ## Development
 

@@ -139,6 +139,26 @@ describe('VibeProvider against a scripted vibe-app-server', () => {
     });
   });
 
+  test('the result carries per-model-call usage evidence', async () => {
+    const result = resultOf(await collect(turn('hello')));
+    expect(result.tokens).toMatchObject({
+      input: 100,
+      output: 10,
+      cacheRead: 40,
+      calls: [{ input: 100, output: 10, cacheRead: 40, cacheWrite: 0 }],
+      callsPartial: true,
+    });
+  });
+
+  test('a vibe that predates post_llm hooks still runs, without the call breakdown', async () => {
+    const result = resultOf(
+      await collect(turn('hello', {}, undefined, { FAKE_VIBE_REJECT_POST_LLM: '1' }))
+    );
+    expect(result.isError).toBeUndefined();
+    expect(result.tokens).toMatchObject({ input: 100, output: 10 });
+    expect(result.tokens?.calls).toBeUndefined();
+  });
+
   test('a resumed turn reports its own usage, not the session total', async () => {
     const first = resultOf(await collect(turn('hello')));
     const second = await collect(turn('hello', {}, first.sessionId));

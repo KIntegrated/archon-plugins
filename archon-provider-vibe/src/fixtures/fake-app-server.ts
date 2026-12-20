@@ -14,6 +14,8 @@
 //   "die"          the process exits in the middle of the turn
 //
 // Sessions persist across processes in FAKE_VIBE_HOME, as vibe's do under ~/.vibe.
+// FAKE_VIBE_REJECT_POST_LLM=1 makes `initialize` refuse a `post_llm` hook definition, as a
+// vibe that predates `post_llm` client hooks does.
 // biome-ignore-all lint/suspicious/noExplicitAny: the fixture reads JSON-RPC frames it does not type.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -90,6 +92,29 @@ async function reply(sessionId: string, turnId: string, id: string, text: string
       patch: [{ op: 'append', path: '/content/0/text', value: tail }],
     });
   notify('history/entryUpdated', { sessionId, turnId, entryId: id, patch: committed });
+  // Like vibe, the response is followed by a `post_llm` hook invocation carrying the
+  // call's usage. Its counts match the session total `complete()` adds for the turn.
+  if (registeredHooks.includes('archon.post_llm')) {
+    await askClient('hooks/invoke', {
+      hookId: 'archon.post_llm',
+      hookType: 'post_llm',
+      sessionId,
+      turnId,
+      cwd: process.cwd(),
+      input: {
+        responseText: text,
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: {
+          input_tokens: 100,
+          output_tokens: 10,
+          total_tokens: 110,
+          cached_input_tokens: 40,
+          cache_write_tokens: 0,
+        },
+      },
+    });
+  }
 }
 
 async function effect(
@@ -297,7 +322,11 @@ async function handle(id: unknown, method: string, params: any): Promise<void> {
     send({ id, error: { code, message, ...(data ? { data } : {}) } });
   switch (method) {
     case 'initialize': {
-      const defs: { id: string }[] = params?.capabilities?.clientHookDefinitions ?? [];
+      const defs: { id: string; type?: string }[] =
+        params?.capabilities?.clientHookDefinitions ?? [];
+      if (process.env.FAKE_VIBE_REJECT_POST_LLM && defs.some(def => def.type === 'post_llm')) {
+        return fail('invalid_params', 'Input should be a valid hook type');
+      }
       registeredHooks = process.env.FAKE_VIBE_DROP_HOOKS ? [] : defs.map(def => def.id);
       return ok({
         serverInfo: { name: 'vibe-app-server', version: '3.2.7-fake' },

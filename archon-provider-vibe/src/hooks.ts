@@ -11,8 +11,11 @@
 //   UserPromptSubmit, SessionStart → pre_agent (main session only)
 //   Stop → post_agent (main session only)
 // Any other event has no vibe equivalent; the turn reports it with a warning and skips it.
-import type { ProviderEvent } from '@archon/provider-contract';
-import { type HookInvoke, preToolInputSchema } from './app-server/wire';
+//
+// One further hook is always registered, `archon.post_llm`: it only records the per-call
+// usage vibe reports after each model response, for the turn result's `tokens.calls`.
+import type { ModelCallUsage, ProviderEvent } from '@archon/provider-contract';
+import { type HookInvoke, postLlmInputSchema, preToolInputSchema } from './app-server/wire';
 import { bareToolName, evaluateToolCall, hasToolPolicy, type ToolPolicy } from './tool-policy';
 
 export interface HookMatcher {
@@ -25,11 +28,16 @@ export type NodeHooks = Partial<Record<string, readonly HookMatcher[]>>;
 /** A client hook definition, as `initialize.capabilities.clientHookDefinitions` takes it. */
 export interface ClientHookDefinition {
   id: string;
-  type: 'pre_tool' | 'post_tool' | 'pre_agent' | 'post_agent';
+  type: 'pre_tool' | 'post_tool' | 'pre_agent' | 'post_agent' | 'post_llm';
   match?: string;
   timeoutSeconds?: number;
   onError: 'allow' | 'block';
 }
+
+/** The usage-recording hook's id. It is optional: a vibe that predates `post_llm` client
+ * hooks rejects the whole definition list at `initialize`, and the connection falls back to
+ * registering the governance hooks alone (see `connect`). */
+export const MODEL_CALL_USAGE_HOOK_ID = 'archon.post_llm';
 
 export type HookAnswer = Record<string, unknown>;
 
@@ -97,6 +105,7 @@ export class HookController {
   private stopBlocked = false;
   private runs = 0;
   private sessionStartApplied: boolean;
+  private readonly modelCalls: ModelCallUsage[] = [];
 
   constructor(
     private readonly policy: ToolPolicy,
@@ -145,7 +154,18 @@ export class HookController {
         this.hooks.Stop
       );
     }
+    // Always registered, for every turn: per-model-call usage evidence for `tokens.calls`.
+    // `allow` keeps a hook failure from touching the model's response.
+    defs.push({ id: MODEL_CALL_USAGE_HOOK_ID, type: 'post_llm', onError: 'allow' });
     return defs;
+  }
+
+  /** Per-model-call usage evidence collected during the turn, or undefined when vibe
+   * reported none. `callsPartial` is always true: whether the hooked calls cover the
+   * session's token totals cannot be verified (utility and subagent calls may not all
+   * reach this connection), so the breakdown never claims complete coverage. */
+  modelCallUsage(): { calls: ModelCallUsage[]; callsPartial: true } | undefined {
+    return this.modelCalls.length > 0 ? { calls: this.modelCalls, callsPartial: true } : undefined;
   }
 
   answer(call: HookInvoke): HookAnswer {
@@ -158,9 +178,34 @@ export class HookController {
         return this.preAgent();
       case 'post_agent':
         return this.postAgent();
+      case 'post_llm':
+        return this.postLlm(call);
       default:
         return {};
     }
+  }
+
+  private postLlm(call: HookInvoke): HookAnswer {
+    const parsed = postLlmInputSchema.safeParse(call.input);
+    const usage = parsed.success ? parsed.data.usage : undefined;
+    if (usage) {
+      const input = usage.input_tokens;
+      const output = usage.output_tokens;
+      // A call without both counts cannot enter `tokens.calls`: the contract requires them.
+      if (typeof input === 'number' && typeof output === 'number') {
+        this.modelCalls.push({
+          input,
+          output,
+          ...(typeof usage.cached_input_tokens === 'number'
+            ? { cacheRead: usage.cached_input_tokens }
+            : {}),
+          ...(typeof usage.cache_write_tokens === 'number'
+            ? { cacheWrite: usage.cache_write_tokens }
+            : {}),
+        });
+      }
+    }
+    return {};
   }
 
   /** Reports that a workflow hook answered this call, so the run's event log shows it acted. */

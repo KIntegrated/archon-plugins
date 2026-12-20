@@ -37,7 +37,7 @@ import {
 } from './app-server/wire';
 import { VIBE_PROVIDER_ID } from './descriptor';
 import { classifyStartError, type StartFailure } from './failure';
-import { HookController, type NodeHooks } from './hooks';
+import { HookController, MODEL_CALL_USAGE_HOOK_ID, type NodeHooks } from './hooks';
 import { parseStructuredReply, withSchemaInstructions } from './structured-output';
 import { TurnProjector } from './turn';
 
@@ -190,6 +190,7 @@ export class VibeProvider implements IAgentProvider {
         cwd,
         env,
         hooks: hooks.definitions(),
+        optionalHooks: [MODEL_CALL_USAGE_HOOK_ID],
         onServerRequest: async (method, params) => {
           if (method === 'hooks/invoke') return hooks.answer(hookInvokeSchema.parse(params));
           throw new UnsupportedServerRequest(method);
@@ -390,6 +391,9 @@ export class VibeProvider implements IAgentProvider {
         result = { ...failureResult(classifyStartError(streamError)), sessionId: openSessionId };
       } else if (projector.completed) {
         result = projector.result(projector.completed);
+        // Per-model-call usage evidence, when vibe reported any and the turn has totals.
+        const modelCalls = hooks.modelCallUsage();
+        if (modelCalls && result.tokens) result.tokens = { ...result.tokens, ...modelCalls };
         if (options.outputFormat && !result.isError && result.text) {
           const parsed = parseStructuredReply(result.text);
           if (parsed.ok) result.structuredOutput = parsed.value;

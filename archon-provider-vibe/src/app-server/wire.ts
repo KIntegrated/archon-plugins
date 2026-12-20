@@ -135,6 +135,18 @@ export const preToolInputSchema = z.looseObject({
   toolInput: z.unknown().optional(),
 });
 
+/** A `post_llm` hook input. Vibe dumps the call's usage mapping as-is (snake_case keys). */
+export const postLlmInputSchema = z.looseObject({
+  usage: z
+    .looseObject({
+      input_tokens: z.number().int().nonnegative().optional(),
+      output_tokens: z.number().int().nonnegative().optional(),
+      cached_input_tokens: z.number().int().nonnegative().optional(),
+      cache_write_tokens: z.number().int().nonnegative().optional(),
+    })
+    .nullish(),
+});
+
 export const setupStatusSchema = z.looseObject({
   hasApiKey: z.boolean().optional(),
   activeCredentialSource: z.string().nullish(),

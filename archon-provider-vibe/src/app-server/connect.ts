@@ -35,6 +35,9 @@ export interface ConnectOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
   hooks?: readonly ClientHookDefinition[];
+  /** Hook ids whose registration is best-effort: a vibe that refuses them at `initialize`
+   * (an unknown hook type) is retried without them. Governance hooks are never listed here. */
+  optionalHooks?: readonly string[];
   onServerRequest?: ServerRequestHandler;
   onNotification?: NotificationHandler;
   onClosed?: (error: Error | undefined) => void;
@@ -60,11 +63,26 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
   });
   try {
     const hooks = options.hooks ?? [];
-    const raw = await server.request('initialize', {
-      clientInfo: { name: 'archon', version: VIBE_PROVIDER_VERSION },
-      capabilities:
-        hooks.length > 0 ? { clientHooks: ['hooks/invoke'], clientHookDefinitions: hooks } : {},
-    });
+    const optional = new Set(options.optionalHooks ?? []);
+    const sendInitialize = (defs: readonly ClientHookDefinition[]) =>
+      server.request('initialize', {
+        clientInfo: { name: 'archon', version: VIBE_PROVIDER_VERSION },
+        capabilities:
+          defs.length > 0 ? { clientHooks: ['hooks/invoke'], clientHookDefinitions: defs } : {},
+      });
+    // A failed `initialize` leaves the connection uninitialized, so it can be sent again.
+    let sent = hooks;
+    let raw: unknown;
+    try {
+      raw = await sendInitialize(hooks);
+    } catch (error) {
+      const reduced = hooks.filter(hook => !optional.has(hook.id));
+      if (reduced.length === hooks.length) throw error;
+      // A vibe that predates an optional hook type refuses the whole definition list.
+      // Retry without it; a refusal of a governance hook still fails here, unchanged.
+      sent = reduced;
+      raw = await sendInitialize(reduced);
+    }
     const init = initializeResultSchema.safeParse(raw);
     if (!init.success)
       throw new VibeProtocolError('vibe-app-server answered initialize with an unknown shape');
@@ -75,8 +93,12 @@ export async function connect(options: ConnectOptions): Promise<Connection> {
     }
     // Governance must be in place before any session opens: a hook vibe did not register
     // would let every tool call through unchecked (e.g. VIBE_DISABLE_CLIENT_HOOKS=1).
+    // Only the governance hooks are required; an optional one missing just means no
+    // per-call usage evidence.
     const registered = new Set(init.data.registeredClientHooks ?? []);
-    const missing = hooks.filter(hook => !registered.has(hook.id)).map(hook => hook.id);
+    const missing = sent
+      .filter(hook => !optional.has(hook.id) && !registered.has(hook.id))
+      .map(hook => hook.id);
     if (missing.length > 0) {
       throw new VibeProtocolError(
         `vibe-app-server did not register Archon's hooks (${missing.join(', ')}); the node's tool policy cannot be enforced`
