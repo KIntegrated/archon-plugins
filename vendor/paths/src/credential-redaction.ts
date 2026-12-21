@@ -1,0 +1,187 @@
+/**
+ * The one owner of what counts as a secret in text Archon writes or captures: log lines,
+ * a subprocess's stdout, stderr and errors, provider evidence, git and forge failures.
+ *
+ * A value is secret when any of these hold:
+ * - a caller passes it for one redaction (a subprocess's own env, a run's protected values);
+ * - it was registered with `registerSecret` when Archon minted or selected it;
+ * - it is the value of a secret-named key in this process's env, read at redaction time, so
+ *   an env token (GH_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, GITEA_TOKEN, ...) is covered from the
+ *   moment it is in the env, whichever code loaded it.
+ *
+ * URL userinfo is masked structurally by `maskRemoteCredentials*` in `./git-remote`; text
+ * shown to an operator gets both through `redactCredentialText`, and log lines get both
+ * through `redactLogLine`.
+ */
+
+import { maskRemoteCredentialsInText } from './git-remote';
+
+const CREDENTIAL_ENV_KEY_SUFFIX = /(?:TOKEN|KEY|SECRET|PASSWORD)$/i;
+const CREDENTIAL_ENV_KEYS = new Set(['DATABASE_URL']);
+const REDACTED = '[REDACTED]';
+
+/**
+ * A registered token is never this short, and a short registered value would rewrite
+ * unrelated text everywhere. The logger applies the same floor to env values, so a short
+ * value such as `1` or `true` does not rewrite every log line; text redaction masks every
+ * nonempty secret-named env value.
+ */
+const MIN_PROCESS_SECRET_LENGTH = 8;
+
+/**
+ * Registered values are never evicted: a token can appear in output for as long as anything
+ * holds it, and dropping one early would unmask it. Growth is one entry per minted or
+ * resolved token, deduplicated. Measured at 5000 entries, the `replaceAll` loop below costs
+ * about 0.17 ms on a 500-byte line, less than one combined alternation regex.
+ */
+const registeredSecrets = new Set<string>();
+
+/**
+ * Mask `value` everywhere this process writes or captures text, from now on. A new GitHub
+ * token source also gets a case in `packages/server/src/token-hygiene.test.ts` (or the CLI's),
+ * which proves its path prints nothing of it.
+ */
+export function registerSecret(value: string): void {
+  if (value.length >= MIN_PROCESS_SECRET_LENGTH) registeredSecrets.add(value);
+}
+
+function isCredentialEnvKey(key: string, protectedEnvKeys: ReadonlySet<string>): boolean {
+  return (
+    protectedEnvKeys.has(key) || CREDENTIAL_ENV_KEYS.has(key) || CREDENTIAL_ENV_KEY_SUFFIX.test(key)
+  );
+}
+
+/**
+ * The credential values in `env`: secret-named keys, `DATABASE_URL`, and any key in
+ * `protectedEnvKeys`, plus `protectedCredentialValues` the caller knows by provenance.
+ * Longest first, so a value that contains another is replaced whole.
+ */
+export function collectCredentialValues(
+  env: Readonly<Record<string, string | undefined>>,
+  protectedEnvKeys?: readonly string[],
+  protectedCredentialValues?: readonly string[]
+): string[] {
+  const explicitlyProtected = new Set(protectedEnvKeys);
+  const values = Object.entries(env).flatMap(([key, value]) =>
+    value && isCredentialEnvKey(key, explicitlyProtected) ? [value] : []
+  );
+  return [...new Set([...values, ...(protectedCredentialValues ?? [])])]
+    .filter(value => value.length > 0)
+    .sort((a, b) => b.length - a.length);
+}
+
+const NO_PROTECTED_KEYS: ReadonlySet<string> = new Set();
+
+/**
+ * Registered values plus this process's secret-named env values of at least `minEnvLength`
+ * characters, read at call time. Longest first, so a value that contains another is
+ * replaced whole.
+ */
+function secretValues(extra: readonly string[], minEnvLength: number): string[] {
+  const values = new Set([...extra, ...registeredSecrets]);
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value && value.length >= minEnvLength && isCredentialEnvKey(key, NO_PROTECTED_KEYS))
+      values.add(value);
+  }
+  return [...values].filter(value => value.length > 0).sort((a, b) => b.length - a.length);
+}
+
+/**
+ * A GitHub App installation token, matched by GitHub's documented `ghs_` prefix. In the
+ * server process registration at mint covers these. A run hosted by a CLI process
+ * (`archon workflow run`, a detached run) cannot: its `gh` shim fetches a fresh token from
+ * another process's git credential source, so the token is minted in that process and
+ * reaches this one only in the output it then redacts.
+ */
+const GITHUB_INSTALLATION_TOKEN = /\bghs_[A-Za-z0-9]{6,}/g;
+
+function replaceSecrets(text: string, values: readonly string[]): string {
+  let result = text;
+  for (const value of values) {
+    result = result.replaceAll(value, REDACTED);
+    const escaped = JSON.stringify(value).slice(1, -1);
+    if (escaped !== value) result = result.replaceAll(escaped, REDACTED);
+  }
+  return result.replace(GITHUB_INSTALLATION_TOKEN, REDACTED);
+}
+
+/**
+ * `input` with every secret replaced by `[REDACTED]`: the per-call `credentialValues`, every
+ * registered value, every nonempty secret-named env value of this process, and any GitHub
+ * App installation token. A value is also matched in its JSON-escaped form, so text that is
+ * already serialized (a JSON payload) is masked too.
+ */
+export function redactCredentialValues(
+  input: string,
+  credentialValues: readonly string[] = []
+): string {
+  return replaceSecrets(input, secretValues(credentialValues, 1));
+}
+
+/**
+ * `text` as an operator may see it: remote addresses masked (also the secret parts of the
+ * known `addresses` wherever they stand), then every secret `redactCredentialValues` knows.
+ * Addresses are read first, on the original text: a secret replaced first can break a URL's
+ * syntax (an env value equal to `https`) and hide its password from the mask.
+ */
+export function redactCredentialText(
+  text: string,
+  {
+    addresses = [],
+    values = [],
+  }: { addresses?: readonly string[]; values?: readonly string[] } = {}
+): string {
+  return redactCredentialValues(maskRemoteCredentialsInText(text, addresses), values);
+}
+
+/** Characters JSON never escapes, so a run of them reads the same at every nesting level. */
+const UNESCAPED_RUN = /[^"\\\u0000-\u001f]+/g;
+const unescapedRuns = new Map<string, string>();
+
+/** The longest run of `value` that JSON leaves as is; empty when every character is escaped. */
+function unescapedRun(value: string): string {
+  let run = unescapedRuns.get(value);
+  if (run === undefined) {
+    run = (value.match(UNESCAPED_RUN) ?? []).reduce((a, b) => (b.length > a.length ? b : a), '');
+    unescapedRuns.set(value, run);
+  }
+  return run;
+}
+
+/** A JSON string literal, or a JSON number outside one. */
+const JSON_TOKEN = /"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
+/**
+ * `maskRemoteCredentialsInText` with no addresses changes only text holding one of these:
+ * its URL rule fires on `@` or `?`, its ssh-login rules need `@`, and its `host:path?query`
+ * rule needs `?` or `#`. JSON never escapes them, so testing the raw line is enough. A new
+ * rule there keyed on another character must be added here.
+ */
+const MAY_HOLD_REMOTE_CREDENTIAL = /[@?#]/;
+
+/**
+ * One serialized JSON log line with its secrets masked and its JSON kept valid. Each string
+ * is decoded, gets the same remote-credential mask operator text gets
+ * (`maskRemoteCredentialsInText`, before value replacement, as in `redactCredentialText`),
+ * then its secret values replaced, and is encoded again only when it changed. A number that
+ * is exactly a secret becomes the string `"[REDACTED]"`. Replacing in the raw line instead
+ * could land inside a number or an escape sequence and break it. The URL mask over-masks as
+ * it does for operator text: userinfo runs to the last `@`, a URL's `?query` becomes `?***`,
+ * and `login@host: ` becomes `***@host: `.
+ */
+export function redactLogLine(line: string): string {
+  const values = secretValues([], MIN_PROCESS_SECRET_LENGTH);
+  // Most lines hold no secret. A value nested in a string, such as a JSON payload in a
+  // message, is escaped once per level, but its longest run of characters JSON never escapes
+  // survives every level, so a line without any such run cannot hold the value.
+  const mayHoldSecret =
+    line.search(GITHUB_INSTALLATION_TOKEN) >= 0 ||
+    values.some(value => line.includes(unescapedRun(value)));
+  if (!mayHoldSecret && !MAY_HOLD_REMOTE_CREDENTIAL.test(line)) return line;
+  return line.replace(JSON_TOKEN, token => {
+    if (!token.startsWith('"')) return values.includes(token) ? `"${REDACTED}"` : token;
+    const text = JSON.parse(token) as string;
+    const masked = replaceSecrets(maskRemoteCredentialsInText(text), values);
+    return masked === text ? token : JSON.stringify(masked);
+  });
+}

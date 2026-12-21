@@ -1,17 +1,19 @@
 # Working on archon-plugins
 
-This repository holds provider plugins for [Archon](https://github.com/coleam00/Archon): agent
-harnesses that upstream Archon does not take into its core. Each one is a separate executable
-that Archon starts and talks to over stdio. This file is the guidance for anyone working here,
-whether a person or a coding agent. User-facing documentation lives in `README.md` and in
-each plugin's own README.
+This repository holds provider and forge plugins for [Archon](https://github.com/coleam00/Archon):
+agent harnesses and forge integrations that upstream Archon does not take into its core. Each
+one is a separate executable that Archon starts and talks to over stdio. This file is the
+guidance for anyone working here, whether a person or a coding agent. User-facing documentation
+lives in `README.md` and in each plugin's own README.
 
 ## How this repository corresponds to Archon
 
 | Here | In Archon |
 | --- | --- |
 | `vendor/provider-contract/` | `packages/provider-contract/` at the commit in `VENDORED.json` |
+| `vendor/forge/`, `vendor/paths/` | `packages/forge/`, `packages/paths/` at the commit in `VENDORED.json` |
 | `archon-provider-<id>/src/plugin.ts` (`serveProvider`) | the host's `connectProvider`, which starts the installed executable per session |
+| `archon-forge-<id>/src/plugin.ts` (`metadata`, `op <operation>`) | the host's forge dispatch, which starts the installed executable per operation |
 | `archon-plugin.json` | the manifest `archon plugin add` reads from the tagged commit |
 | `descriptor.ts` (id, version, capabilities, config schemas) | what the host validates at install time and records in the receipt |
 | `assistants.<id>` parsing (`config.ts`) | the `assistants:` block of `~/.archon/config.yaml` or a repo's `.archon/config.yaml`; the host hands it to the plugin to validate |
@@ -25,13 +27,18 @@ before changing a plugin's boundary:
   descriptors, config schemas, the stream rules and conformance.
 - `packages/docs-web/src/content/docs/guides/publishing-plugins.md#provider-plugins`: covers manifests,
   release assets, `checksums.txt`, receipts and companion files.
+- `packages/docs-web/src/content/docs/contributing/writing-a-forge-plugin.md`: covers the forge
+  plugin protocol (`metadata`, `op <operation>`), the contract, conformance and host matching.
 - `packages/provider-contract/README.md`, and the contract source itself.
 - Archon's `AGENTS.md`: its provider-boundary rules apply here unchanged (see below).
 
 Local checkouts:
 
-- `../Archon` is an Archon checkout tracking `upstream/dev`. Other agents may be working in
-  it, so read it and leave it alone.
+- `../Archon` is an Archon checkout tracking `upstream/dev`, currently on the fork's
+  `integration/prod-*` branch. Other agents may be working in it, so read it and leave it alone.
+  The forge contract is vendored from this checkout's integration branch, not from upstream:
+  the fork's `@archon/forge` carries forgejo-specific host behavior (the `tea` credential
+  fallback, plain-http host schemes) that `archon-forge-forgejo` answers to.
 - `../archon-agy-forgejo` is the production install's worktree, a fork branch
   `rebuild/prod-*`. Its contract differs from upstream only in listing `agy` as a maintained
   provider. A maintained id cannot be installed from another repository, so the `agy` plugin
@@ -53,14 +60,32 @@ copy by hand: `check:vendor` (run in CI too) rebuilds it from the recorded commi
 any difference. After re-vendoring, run every check, raise the version of each plugin whose
 behaviour changes, and release.
 
+### The forge contract is pinned to the fork
+
+`vendor/forge` and `vendor/paths` are written only by `scripts/vendor-forge-contract.ts`, which
+extracts both packages from one Archon commit and records it, with the source repository, in
+each `VENDORED.json`. The pin names the fork (`unverbraucht/Archon`) because the integration
+branch's contract carries behavior the forgejo plugin answers to; CI checks the copy out from
+the recorded source, so the pinned commit must be pushed there.
+
+```sh
+bun run vendor:forge -- --ref integration/prod-2026-12-21 --archon ../Archon \
+  --source https://github.com/unverbraucht/Archon                   # rewrite the copies
+bun run check:forge -- --archon ../Archon                           # verify them
+```
+
+Re-vendor when the integration branch moves the contract, and re-run the forgejo plugin's
+tests: its request and response schemas come from the vendored copy.
+
 ## Layout
 
 ```
-package.json            Bun workspace: vendor/*, archon-provider-*, test-utils
-scripts/plugins.ts      plugin discovery, release targets, asset names, the compile command
+package.json            Bun workspace: vendor/*, archon-provider-*, archon-forge-*, test-utils
+scripts/plugins.ts      plugin discovery (both kinds), release targets, asset names, the compile command
 scripts/build.ts        compiles every plugin into dist/<executable>-<os>-<arch>
-scripts/smoke.ts        starts each compiled executable and checks its descriptor
-scripts/vendor-contract.ts
+scripts/smoke.ts        starts each compiled executable and checks its handshake
+scripts/vendor-contract.ts      owns vendor/provider-contract
+scripts/vendor-forge-contract.ts owns vendor/forge and vendor/paths
 test-utils/             helpers the plugins' tests share (temp-tree cleanup); test-only
 archon-provider-<id>/
   archon-plugin.json    manifest: kind provider, executable archon-provider-<id>
@@ -69,12 +94,19 @@ archon-provider-<id>/
   src/descriptor.ts     id, version, capabilities, config schemas
   src/provider.ts       IAgentProvider: sendQuery, checkCredential, listModels, diagnose
   src/fixtures/         a scripted fake of the agent's CLI or server, for tests
+archon-forge-<id>/
+  archon-plugin.json    manifest: kind forge, executable archon-forge-<id>
+  package.json          @archon-plugins/forge-<id>
+  src/plugin.ts         the executable's entry: metadata, then op <operation> over stdin/stdout
+  src/operations.ts     the plugin metadata and the operation handlers
+  src/api.ts            the forge's REST client, with a fetch injected for tests
 ```
 
 A plugin is any top-level folder with an `archon-plugin.json`. The build, smoke test and
 release workflow all find plugins through `listPlugins()`, so adding a folder is enough to
-include it. The executable's suffix is the provider id (`archon-provider-vibe` → `vibe`), and
-the descriptor must return that id.
+include it. The executable's suffix is the plugin id (`archon-provider-vibe` → `vibe`,
+`archon-forge-forgejo` → `forgejo`), and the handshake must return that id: the provider
+descriptor's `id`, the forge metadata's `name`.
 
 ## Setup and checks
 
@@ -86,6 +118,7 @@ bun run type-check
 bun run test          # every plugin's tests
 bun run lint          # Biome; `bun x biome check --write <files>` formats
 bun run check:vendor -- --archon ../Archon
+bun run check:forge -- --archon ../Archon
 ```
 
 Run one plugin's tests with `bun test src` inside its folder, or one file with
@@ -96,7 +129,7 @@ To try the release binaries for this machine:
 
 ```sh
 bun run build         # dist/<executable>-<os>-<arch>
-bun run smoke         # descriptor id, version and protocol, as `archon plugin add` checks them
+bun run smoke         # provider descriptor, or forge metadata, as the host checks them
 ```
 
 ## Install, and what the host does with a plugin
@@ -105,6 +138,7 @@ The official path is the only install path:
 
 ```sh
 archon plugin add KIntegrated/archon-plugins/archon-provider-<id>@<tag>
+archon plugin add KIntegrated/archon-plugins/archon-forge-<id>@<tag>
 archon plugin list
 archon plugin update KIntegrated/archon-plugins/archon-provider-<id>@<tag>
 archon plugin remove KIntegrated/archon-plugins/archon-provider-<id>
@@ -117,13 +151,21 @@ receipt names. Restart a running Archon server after an install, update or remov
 process sees the change immediately. A workflow then names the id in `provider:`, and settings
 go under `assistants.<id>`.
 
+A forge plugin installs the same way, but `archon plugin add` verifies its checksums without
+starting it, and the host matches it to a repository by the remote's host, not by a workflow
+field: the plugin's metadata `hosts` plus the operator's `forge.hosts` mappings decide which
+plugin serves a remote. Two forge plugins that claim one host, or share a name, fail discovery.
+A source checkout's bundled forge plugins replace an installed executable of the same name, so
+the in-tree copy must be removed from the fork before the installed plugin takes over there.
+
 A plugin does not install its agent's CLI. The operator installs the CLI and signs in to it;
 each plugin's README says how.
 
 ## Releasing
 
-1. Raise the `version` in `package.json` of each plugin whose behaviour changed. The
-   descriptor reads it, and the smoke test checks that they agree.
+1. Raise the `version` in `package.json` of each plugin whose behaviour changed. A provider's
+   descriptor reads it and the smoke test checks they agree; a forge plugin's metadata carries
+   its own `version` field, separate from the package version.
 2. Commit, push `main`, and let CI pass.
 3. Tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
@@ -181,6 +223,9 @@ when its tests pass.
   conformance through `connectProvider` on the child's stdio, the way the host does.
 - **Unit tests** cover the pure mappings: failure classes, tool rules, hook answers, and
   the projection of the agent's events.
+- **Forge plugins** test against an injected fake `fetch` of the forge's REST API, run the
+  contract's conformance runners (`@archon/forge/conformance`), and dispatch operations
+  through `discoverPlugins`/`dispatchForge` in `src/plugin.test.ts`, the way the host does.
 - **Checking a test.** Before trusting a new test, undo the fix it protects and see the test
   fail.
 - **Temp trees.** Remove them with `@archon-plugins/test-utils`, not a bare `rm`.
@@ -193,13 +238,15 @@ keep prompts small and models cheap.
 
 ## Adding a plugin
 
-1. Read Archon's community-provider guide and an existing plugin here. Model a new one on
+1. Read Archon's community-provider guide — or, for a forge plugin, its
+   `writing-a-forge-plugin.md` guide — and an existing plugin here. Model a new one on
    whichever has the closer transport: `archon-provider-agy` speaks ACP to `agy acp --stdio`,
-   and `archon-provider-vibe` speaks JSON-RPC to `vibe-app-server`.
+   `archon-provider-vibe` speaks JSON-RPC to `vibe-app-server`, and `archon-forge-forgejo`
+   speaks the forge contract's one-request-per-process protocol to a REST API.
 2. Prefer the agent's richest structured interface: an RPC server with typed errors, hooks and
    sessions. A headless `-p` mode leaves failures to be parsed from prose.
-3. Create `archon-provider-<id>/` with the files in the layout above, depending on
-   `@archon/provider-contract: workspace:*`.
+3. Create `archon-provider-<id>/` or `archon-forge-<id>/` with the files in the layout above,
+   depending on `@archon/provider-contract: workspace:*` or `@archon/forge: workspace:*`.
 4. Write the fake, the conformance tests and the README, which covers what it maps, the
    failure table, the settings and the known gaps.
 5. Add a row to the table in `README.md`.

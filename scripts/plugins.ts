@@ -16,14 +16,19 @@ export const RELEASE_TARGETS = [
 ] as const;
 
 export interface Plugin {
-  /** Folder name, such as `archon-provider-agy`. */
+  /** Folder name, such as `archon-provider-agy` or `archon-forge-forgejo`. */
   dir: string;
   executable: string;
-  /** The provider id the executable's suffix names. */
+  /** The manifest kind, which sets the executable prefix and the smoke handshake. */
+  kind: 'provider' | 'forge';
+  /** The id the executable's suffix names, such as `agy` or `forgejo`. */
   id: string;
   version: string;
   entry: string;
 }
+
+/** The executable prefix each plugin kind carries, per Archon's plugin naming rules. */
+const EXECUTABLE_PREFIX = { provider: 'archon-provider-', forge: 'archon-forge-' } as const;
 
 export function listPlugins(): Plugin[] {
   return readdirSync(repoRoot)
@@ -33,13 +38,20 @@ export function listPlugins(): Plugin[] {
       const manifest = readJson(join(repoRoot, dir, 'archon-plugin.json'));
       const pkg = readJson(join(repoRoot, dir, 'package.json'));
       const executable = String(manifest.executable);
-      const prefix = 'archon-provider-';
-      if (manifest.kind !== 'provider' || !executable.startsWith(prefix)) {
-        throw new Error(`${dir}: expected a provider manifest with an ${prefix}<id> executable`);
+      const kind = manifest.kind;
+      if (kind !== 'provider' && kind !== 'forge') {
+        throw new Error(`${dir}: unsupported plugin kind ${JSON.stringify(kind)}`);
+      }
+      const prefix = EXECUTABLE_PREFIX[kind];
+      if (!executable.startsWith(prefix)) {
+        throw new Error(
+          `${dir}: expected an ${prefix}<id> executable, got ${JSON.stringify(executable)}`
+        );
       }
       return {
         dir,
         executable,
+        kind,
         id: executable.slice(prefix.length),
         version: String(pkg.version),
         entry: join(repoRoot, dir, 'src', 'plugin.ts'),

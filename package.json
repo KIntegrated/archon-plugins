@@ -6,13 +6,16 @@
   "workspaces": [
     "vendor/*",
     "archon-provider-*",
+    "archon-forge-*",
     "test-utils"
   ],
   "scripts": {
     "vendor:contract": "bun scripts/vendor-contract.ts",
     "check:vendor": "bun scripts/vendor-contract.ts --check",
+    "vendor:forge": "bun scripts/vendor-forge-contract.ts",
+    "check:forge": "bun scripts/vendor-forge-contract.ts --check",
     "type-check": "bun run --filter '*' type-check",
-    "test": "bun run --filter './archon-provider-*' test",
+    "test": "bun run --filter './archon-*' test",
     "lint": "biome check .",
     "build": "bun scripts/build.ts",
     "smoke": "bun scripts/smoke.ts"

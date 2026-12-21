@@ -38,6 +38,17 @@ jobs:
           ref: ${{ steps.vendored.outputs.commit }}
           path: .archon-src
       - run: bun run check:vendor -- --archon .archon-src
+      - name: Read the vendored forge contract's source commit
+        id: vendored-forge
+        run: |
+          echo "commit=$(jq -r .commit vendor/forge/VENDORED.json)" >> "$GITHUB_OUTPUT"
+          echo "source=$(jq -r .source vendor/forge/VENDORED.json | sed 's|^https://github.com/||')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ steps.vendored-forge.outputs.source }}
+          ref: ${{ steps.vendored-forge.outputs.commit }}
+          path: .archon-forge-src
+      - run: bun run check:forge -- --archon .archon-forge-src
 
   build:
     needs: checks
@@ -91,7 +102,7 @@ jobs:
           {
             echo '| Plugin | Version | Install |'
             echo '| --- | --- | --- |'
-            for manifest in archon-provider-*/archon-plugin.json; do
+            for manifest in archon-*/archon-plugin.json; do
               dir=$(dirname "$manifest")
               version=$(jq -r .version "$dir/package.json")
               echo "| \`$dir\` | $version | \`archon plugin add $GITHUB_REPOSITORY/$dir@$GITHUB_REF_NAME\` |"
