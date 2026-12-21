@@ -1,6 +1,6 @@
 {
-  "source": "https://github.com/unverbraucht/Archon",
-  "commit": "7f28db714d9dcd9ed33c75d14e2cced3a2a4064f",
-  "ref": "integration/prod-2026-12-21",
+  "source": "https://github.com/coleam00/Archon",
+  "commit": "99f1610d0d0f981afcd390064d66c866912dc61b",
+  "ref": "upstream/dev",
   "version": "0.20.2"
 }

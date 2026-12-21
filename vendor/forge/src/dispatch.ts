@@ -23,17 +23,12 @@ import {
   type PluginDiscovery,
   type SourcePlugin,
 } from './discovery';
-import {
-  ForgeConfigError,
-  normalizeHost,
-  plainHttpHosts,
-  type ForgePluginConfig,
-} from './plugin-config';
+import { ForgeConfigError, normalizeHost, type ForgePluginConfig } from './plugin-config';
 import { runPluginProcess, type PluginProcessResult } from './plugin-process';
 import { type LimitWaitEnd, retryRead, waitOutLimit } from './repeat';
 export { FORGE_PLUGIN_TIMEOUT_MS } from './plugin-process';
 export type { LimitWaitEnd } from './repeat';
-import { selectCredential, type ForgeCliFallback } from './credentials';
+import { selectCredential } from './credentials';
 import { GH_DOTCOM_TOKEN_KEYS } from '@archon/paths/github-token-env';
 import { parseRemoteUrl } from './remote-url';
 import {
@@ -265,9 +260,8 @@ async function dispatch(request: ForgeRequest, options: DispatchOptions): Promis
     return { response: errorResponse(request, credentialFailure(credential)), plugin: identity };
   }
   const selected = credential.kind === 'selected' ? credential : undefined;
-  const plainHosts = plainHttpHosts(discovery.hostConfig);
   const run = (operation: ForgeRequest): Promise<ForgeResponse> =>
-    runOperation(operation, plugin, selected?.token, hosts, plainHosts, options);
+    runOperation(operation, plugin, selected?.token, hosts, options);
   // A mutation runs once: a temporary failure can arrive after the forge applied it.
   const outcome = isMutationRequest(request)
     ? { response: await run(request) }
@@ -373,10 +367,10 @@ function pluginCredential(
   options: DispatchOptions
 ): Promise<OperationCredential> {
   const env = options.env ?? process.env;
-  const { names, cliFallback } = credentialEnvNames(plugin, discovery, selectedHost);
+  const { names, github } = credentialEnvNames(plugin, discovery, selectedHost);
   return selectCredential(
     names,
-    cliFallback,
+    github,
     selectedHost,
     options.credentialEnv ?? env,
     env,
@@ -392,21 +386,17 @@ function credentialEnvNames(
   plugin: DiscoveredPlugin,
   discovery: PluginDiscovery,
   selectedHost: string
-): { names: readonly string[]; override?: string; cliFallback?: ForgeCliFallback } {
+): { names: readonly string[]; override?: string; github: boolean } {
   const metadata = plugin.metadata;
   const override =
     discovery.hostConfig.get(selectedHost)?.token_env ??
     discovery.pluginTokenEnv.get(metadata.name);
-  if (override) return { names: [override], override };
+  if (override) return { names: [override], override, github: false };
   const github =
     metadata.forge === 'github' &&
     metadata.token_env.length > 0 &&
     metadata.token_env.every(name => GH_DOTCOM_TOKEN_KEYS.some(key => key === name));
-  if (github) return { names: GH_DOTCOM_TOKEN_KEYS, cliFallback: 'gh' };
-  // Any plugin that answers for Forgejo/Gitea gets the same CLI fallback: `tea` is
-  // the forge's own credential helper, whichever token_env names the plugin declares.
-  if (metadata.forge === 'forgejo') return { names: metadata.token_env, cliFallback: 'tea' };
-  return { names: metadata.token_env };
+  return { names: github ? GH_DOTCOM_TOKEN_KEYS : metadata.token_env, github };
 }
 
 function credentialFailure(
@@ -701,7 +691,6 @@ async function runOperation(
   plugin: DiscoveredPlugin,
   token: string | undefined,
   hosts: DispatchHosts,
-  plainHosts: readonly string[],
   options: DispatchOptions
 ): Promise<ForgeResponse> {
   const outcome = await runPluginProcess(plugin, ['op', request.op], {
@@ -710,7 +699,6 @@ async function runOperation(
     stdin: JSON.stringify(request),
     token,
     remote: request.op === 'resolve' ? request.remote : null,
-    plainHttpHosts: plainHosts,
     timeoutMs: options.timeoutMs,
     maxOutputBytes: options.maxOutputBytes,
     signal: options.signal,

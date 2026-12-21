@@ -48,15 +48,18 @@ The contract's `PROVIDER_PLUGIN_PROTOCOL` must match the Archon host the plugins
 update the copy together with the host.
 
 `vendor/forge` and `vendor/paths` are Archon's `@archon/forge` and `@archon/paths` at one
-commit, written only by `scripts/vendor-forge-contract.ts`. The pin records the fork
-(`unverbraucht/Archon`) as source, because the integration branch's contract carries
-forgejo-specific behavior the forge plugin answers to; the pinned commit must be pushed there
-for CI's `check:forge` to check it out.
+commit, written only by `scripts/vendor-forge-contract.ts`. The pin records upstream
+(`coleam00/Archon`) at an `upstream/dev` commit, so CI checks the copy out from the public
+upstream repository. The forge plugin's forgejo-specific host behavior (the `tea` credential
+fallback, plain-http host schemes) comes from the host engine, not from the vendored contract.
+One known difference from a forked contract: upstream's `attachment.put` base64 pattern refuses
+payloads above ~5.5M characters, and the plugin validates requests against the vendored schema
+at its own boundary, so large attachments are refused until upstream carries a fix.
 
 ```sh
-bun run vendor:forge -- --ref integration/prod-2026-12-21 --archon ../Archon \
-  --source https://github.com/unverbraucht/Archon                   # update the copies
-bun run check:forge -- --archon ../Archon                           # verify them
+bun run vendor:forge -- --ref upstream/dev --archon ../Archon     # update the copies
+bun install                                                       # restore workspace links
+bun run check:forge -- --archon ../Archon                          # verify them
 ```
 
 ## Release

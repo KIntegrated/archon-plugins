@@ -8,14 +8,15 @@
 // each VENDORED.json. `--check` rebuilds the copies from that recorded commit and fails when a
 // tree on disk differs, so a hand edit cannot drift silently.
 //
-// The copy must come from the Archon tree the plugin is built against. The forgejo plugin here
-// is built against the fork's integration branch, whose @archon/forge carries forgejo-specific
-// host behavior the plugin answers to (the `tea` credential fallback, plain-http host schemes,
-// the attachment base64 refinement), so the pin records that repository as `source` and CI
-// checks the copy out from there.
+// The copy must come from the Archon tree the plugin is built against. The pin records
+// upstream `dev`: the plugin's forgejo-specific host behavior (the `tea` credential fallback,
+// plain-http host schemes) is provided by the host engine, not by the vendored contract, so
+// the public upstream repository is the source CI checks the copy out from. Known difference:
+// upstream's `attachment.put` base64 pattern refuses payloads above ~5.5M characters, and the
+// plugin validates requests against this schema at its own boundary.
 //
-//   bun scripts/vendor-forge-contract.ts --ref integration/prod-2026-12-21 --archon ../Archon \
-//     --source https://github.com/unverbraucht/Archon
+//   bun scripts/vendor-forge-contract.ts --ref upstream/dev --archon ../Archon
+//   bun install   # the script replaces the package directories, dropping node_modules links
 //   bun scripts/vendor-forge-contract.ts --check [--archon ../Archon]
 import { execFileSync } from 'node:child_process';
 import {

@@ -44,17 +44,13 @@ const SAFE_ENV = new Set([
 export function pluginProcessEnv(
   env: NodeJS.ProcessEnv,
   token?: string,
-  forge?: PluginMetadata['forge'],
-  plainHttpHosts: readonly string[] = []
+  forge?: PluginMetadata['forge']
 ): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
     if (SAFE_ENV.has(key.toUpperCase()) && value !== undefined) clean[key] = value;
   }
   if (forge === 'github' && env.GITHUB_URL !== undefined) clean.GITHUB_URL = env.GITHUB_URL;
-  // Computed from `forge.hosts` and never read from this process's env: a plugin that
-  // sends credentials to a host must not learn its scheme from a stray variable.
-  if (plainHttpHosts.length > 0) clean.ARCHON_FORGE_PLAIN_HTTP_HOSTS = plainHttpHosts.join(',');
   if (token !== undefined) clean.ARCHON_FORGE_TOKEN = token;
   return clean;
 }
@@ -69,8 +65,6 @@ export async function runPluginProcess(
     /** The remote address in `stdin`; its credentials are masked in stderr. */
     remote?: string | null;
     forge?: PluginMetadata['forge'];
-    /** Hosts this call reaches over plain http, from the `forge.hosts` mapping. */
-    plainHttpHosts?: readonly string[];
     timeoutMs?: number;
     maxOutputBytes?: number;
     signal?: AbortSignal;
@@ -112,12 +106,7 @@ export async function runPluginProcess(
     try {
       child = spawn(argv.command, [...argv.args, ...operationArgs], {
         detached: process.platform !== 'win32',
-        env: pluginProcessEnv(
-          options.env,
-          options.token,
-          options.forge,
-          options.plainHttpHosts ?? []
-        ),
+        env: pluginProcessEnv(options.env, options.token, options.forge),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         timeout: (options.timeoutMs ?? FORGE_PLUGIN_TIMEOUT_MS) + 5_000,

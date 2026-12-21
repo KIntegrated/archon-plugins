@@ -36,9 +36,9 @@ Local checkouts:
 
 - `../Archon` is an Archon checkout tracking `upstream/dev`, currently on the fork's
   `integration/prod-*` branch. Other agents may be working in it, so read it and leave it alone.
-  The forge contract is vendored from this checkout's integration branch, not from upstream:
-  the fork's `@archon/forge` carries forgejo-specific host behavior (the `tea` credential
-  fallback, plain-http host schemes) that `archon-forge-forgejo` answers to.
+  The forge contract is vendored from upstream `dev`, not from the fork's integration branch;
+  the plugin's forgejo-specific host behavior (the `tea` credential fallback, plain-http host
+  schemes) comes from the host engine, not from the vendored contract.
 - `../archon-agy-forgejo` is the production install's worktree, a fork branch
   `rebuild/prod-*`. Its contract differs from upstream only in listing `agy` as a maintained
   provider. A maintained id cannot be installed from another repository, so the `agy` plugin
@@ -60,22 +60,31 @@ copy by hand: `check:vendor` (run in CI too) rebuilds it from the recorded commi
 any difference. After re-vendoring, run every check, raise the version of each plugin whose
 behaviour changes, and release.
 
-### The forge contract is pinned to the fork
+### The forge contract is pinned to upstream dev
 
 `vendor/forge` and `vendor/paths` are written only by `scripts/vendor-forge-contract.ts`, which
 extracts both packages from one Archon commit and records it, with the source repository, in
-each `VENDORED.json`. The pin names the fork (`unverbraucht/Archon`) because the integration
-branch's contract carries behavior the forgejo plugin answers to; CI checks the copy out from
-the recorded source, so the pinned commit must be pushed there.
+each `VENDORED.json`. The pin records upstream (`coleam00/Archon`) at an `upstream/dev` commit,
+so CI checks the copy out from the public upstream repository. The plugin's forgejo-specific
+host behavior — the `tea` credential fallback and plain-http host schemes — is provided by the
+host engine, not by the vendored contract; a host without them still runs the plugin, it simply
+never passes `ARCHON_FORGE_PLAIN_HTTP_HOSTS` or falls back to `tea`.
+
+One known difference from the fork's contract: upstream's `attachment.put` base64 pattern
+refuses payloads above ~5.5M characters, where the fork's accepted them. The plugin validates
+every request against the vendored schema at its own boundary, so large attachments are refused
+until upstream carries the fix; the vendored copy cannot be patched by hand (`check:forge`
+fails on any difference).
 
 ```sh
-bun run vendor:forge -- --ref integration/prod-2026-12-21 --archon ../Archon \
-  --source https://github.com/unverbraucht/Archon                   # rewrite the copies
-bun run check:forge -- --archon ../Archon                           # verify them
+bun run vendor:forge -- --ref upstream/dev --archon ../Archon     # rewrite the copies
+bun install                                                       # restore workspace links
+bun run check:forge -- --archon ../Archon                          # verify them
 ```
 
-Re-vendor when the integration branch moves the contract, and re-run the forgejo plugin's
-tests: its request and response schemas come from the vendored copy.
+Re-vendor when upstream dev moves the contract, and re-run the forgejo plugin's tests: its
+request and response schemas come from the vendored copy. Run `bun install` after re-vendoring:
+the script replaces the package directories, which drops their `node_modules` links.
 
 ## Layout
 
